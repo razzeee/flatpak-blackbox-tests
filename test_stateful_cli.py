@@ -7,6 +7,7 @@ import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from hypothesis import given, settings
 from hypothesis import strategies as st
@@ -40,21 +41,33 @@ class StatefulFailureTests(unittest.TestCase):
                 machine.finish("probe")
             self.assertIsInstance(caught.exception.__cause__, FileNotFoundError)
 
-    def test_different_commands_report_separate_failures(self) -> None:
+    def test_distinct_operations_report_separate_failures(self) -> None:
         with TemporaryDirectory() as root:
             machine = Remotes(Path(root))
             self.addCleanup(machine.teardown)
 
             @settings(database=None, deadline=None, report_multiple_bugs=True)
-            @given(st.sampled_from(("install", "update")))
+            @given(st.sampled_from(("set", "unset", "install")))
             def exercise(operation: str) -> None:
-                machine.command("false", operation)
+                if operation == "set":
+                    machine.cli("config", "--set", "languages", "fr")
+                elif operation == "unset":
+                    machine.cli("config", "--unset", "languages")
+                else:
+                    machine.cli("install")
 
-            with self.assertRaises(Exception) as caught:
+            failure = subprocess.CompletedProcess(["flatpak"], 1, "", "intentional test failure")
+            with patch("stateful_cli.execute", return_value=failure), self.assertRaises(
+                Exception
+            ) as caught:
                 exercise()
             failures = getattr(caught.exception, "exceptions", ())
-            self.assertCountEqual([type(error).__name__ for error in failures],
-                                  ["Failed_install", "Failed_update"])
+            self.assertEqual(len({type(error) for error in failures}), 3)
+            self.assertCountEqual([str(error).split(" exited")[0] for error in failures], [
+                repr(("/usr/bin/flatpak", "config", "--user", "--set", "languages", "fr")),
+                repr(("/usr/bin/flatpak", "config", "--user", "--unset", "languages")),
+                repr(("/usr/bin/flatpak", "install", "--user")),
+            ])
 
     def test_fixture_error_aborts_generation(self) -> None:
         attempts = 0

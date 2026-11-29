@@ -50,9 +50,10 @@ def fixture_setup() -> Generator[None, None, None]:
 
 
 @cache
-def command_failure(operation: str) -> type[AssertionError]:
-    # Hypothesis groups failures by exception type and raise site, not message.
-    return type(f"Failed_{operation.replace('-', '_')}", (AssertionError,), {})
+def command_failure(command: str, callsite: str, line: int) -> type[AssertionError]:
+    # Hypothesis keys on exception type and raise site. Distinguish model calls
+    # (including two modes of one command) without keying on generated arguments.
+    return type(f"Failed_{command.replace('-', '_')}_{callsite}_{line}", (AssertionError,), {})
 
 
 @contextmanager
@@ -81,7 +82,10 @@ class IsolatedMachine(RuleBasedStateMachine):
     def command(self, *argv: str) -> str:
         result = execute(list(argv), self.env, self.root, [], timeout=15)
         if result.returncode:
-            raise command_failure(argv[1])(
+            caller = sys._getframe(1)
+            if caller.f_code is IsolatedMachine.cli.__code__:
+                caller = sys._getframe(2)
+            raise command_failure(argv[1], caller.f_code.co_name, caller.f_lineno)(
                 f"{argv} exited {result.returncode}: {result.stderr.strip()}")
         return result.stdout
 
