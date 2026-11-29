@@ -63,6 +63,37 @@ python3 run.py \
 Each case gets isolated state and a private session bus. If `/tmp` is too small,
 set `TMPDIR` to a short path on a filesystem with enough space.
 
+### Randomized CLI checks
+
+Run `uv run --locked stateful_cli.py` to exercise `/usr/bin/flatpak` with
+Hypothesis. Pass `TestRemotes`, `TestPolicy`, `TestLifecycle`, or `TestPublication` to run just
+one model. These opt-in checks use the development dependencies and prepare
+their own basic fixtures. Each generated sequence gets a disposable user
+installation and a private session bus.
+
+The models compare public query results with expected state after every action:
+remote names and URLs; config, masks, pins and app overrides; and installed
+refs and commits across publication, install, update, uninstall and unused
+runtime cleanup. Lifecycle sequences can mask an app or pin its runtime at any
+step. A fixed sequence also checks every run that unmasking permits a pending
+update and unpinning permits unused runtime cleanup.
+
+Publication sequences build and finalize an app, export and promote it on local
+branches, publish repository summaries, and transfer snapshots by bundle. They
+check that unpublished branches stay out of remote listings, published metadata
+retains the chosen entry point, and imported refs retain their bundled commits.
+Together the models exercise 23 of the 45 top-level commands listed by Flatpak
+1.18.4 (51% command reach, excluding fixture preparation).
+
+The upstream track of the `Reference compatibility` workflow runs all models
+against its build of Flatpak `main` on pull requests, pushes to `main`, daily,
+and on manual dispatch without a pinned baseline. Each run draws
+fresh sequences. On a generated failure, Hypothesis prints the shrunk sequence.
+To replay it, check out the failing revision, extract the `stateful-examples`
+artifact into `.hypothesis/examples/`, and rerun
+`uv run --locked stateful_cli.py --target /path/to/target.json -v` with a build
+of the Flatpak commit named in the stateful test log.
+
 ## Results
 
 The output directory contains `report.json` with results, command evidence, and

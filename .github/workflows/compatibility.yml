@@ -105,6 +105,7 @@ jobs:
         run: uv sync --locked 2>&1 | tee "$BB_CI_ROOT/logs/uv-sync.log"
 
       - name: Build selected reference Flatpak
+        id: build
         run: bash ci/compatibility.sh build
 
       - name: Probe ordinary-user and nested sandbox support
@@ -181,6 +182,20 @@ jobs:
             ${{ env.BB_CI_ROOT }}/logs/
             ${{ env.BB_CI_ROOT }}/target.json
             ${{ env.BB_CI_ROOT }}/build/meson-logs/meson-log.txt
+
+      - name: Run stateful CLI checks against upstream main
+        id: stateful
+        if: ${{ !cancelled() && matrix.track == 'upstream' && steps.build.outcome == 'success' }}
+        run: uv run --locked stateful_cli.py --target "$BB_CI_ROOT/target.json" -v
+
+      - name: Save failing stateful examples for replay
+        if: failure() && steps.stateful.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: stateful-examples
+          path: .hypothesis/examples/
+          include-hidden-files: true
+          if-no-files-found: ignore
 
   coverage-pages:
     name: Publish daily coverage
