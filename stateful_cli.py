@@ -33,7 +33,7 @@ from target_config import REFERENCE_BUILD_ENV, TargetConfig, load_target, parse_
 TARGET = TargetConfig("reference", "/usr/bin/flatpak", (), {}, {})
 ADAPTER = Path(__file__).with_name("flatpak-adapter.py").resolve()
 NAMES = st.sampled_from(("alpha", "beta", "gamma"))
-REPOS = st.sampled_from(("one", "two"))
+REPO_NAMES = ("one", "two")
 counts: Counter[str] = Counter()
 
 
@@ -110,23 +110,22 @@ class Remotes(IsolatedMachine):
     @initialize()
     def create_repos(self) -> None:
         with fixture_setup():
-            for name in ("one", "two"):
+            for name in REPO_NAMES:
                 shutil.copytree(self.empty_repo, self.root / name)
 
-    @rule(name=NAMES, repo=REPOS)
+    @rule(name=NAMES, repo=st.sampled_from(REPO_NAMES))
     def add(self, name: str, repo: str) -> None:
         url = (self.root / repo).as_uri()
-        self.command(TARGET.cli, "remote-add", "--user", "--if-not-exists",
-                     "--no-gpg-verify", name, url)
+        self.cli("remote-add", "--if-not-exists", "--no-gpg-verify", name, url)
         counts["duplicate add" if name in self.expected else "new add"] += 1
         self.expected.setdefault(name, url)
 
     @precondition(lambda self: bool(self.expected))
-    @rule(data=st.data(), repo=REPOS)
+    @rule(data=st.data(), repo=st.sampled_from(REPO_NAMES))
     def retarget(self, data: st.DataObject, repo: str) -> None:
         name = data.draw(st.sampled_from(sorted(self.expected)), label="existing remote")
         url = (self.root / repo).as_uri()
-        self.command(TARGET.cli, "remote-modify", "--user", f"--url={url}", name)
+        self.cli("remote-modify", f"--url={url}", name)
         self.expected[name] = url
         counts["retarget"] += 1
 
@@ -134,7 +133,7 @@ class Remotes(IsolatedMachine):
     @rule(data=st.data())
     def delete(self, data: st.DataObject) -> None:
         name = data.draw(st.sampled_from(sorted(self.expected)), label="existing remote")
-        self.command(TARGET.cli, "remote-delete", "--user", name)
+        self.cli("remote-delete", name)
         del self.expected[name]
         counts["delete"] += 1
 
@@ -353,8 +352,9 @@ class Publication(IsolatedMachine):
     @rule(entrypoint=st.sampled_from(("probe", "viewer")))
     def finish(self, entrypoint: str) -> None:
         binary = self.tree / "files/bin" / entrypoint
-        binary.parent.mkdir()
-        shutil.copy2(self.directory / "assets/app-tree/files/bin/blackbox-probe", binary)
+        with fixture_setup():
+            binary.parent.mkdir()
+            shutil.copy2(self.directory / "assets/app-tree/files/bin/blackbox-probe", binary)
         self.command(TARGET.cli, "build-finish", f"--command={entrypoint}", str(self.tree))
         self.entrypoint = entrypoint
 
@@ -400,6 +400,7 @@ class Publication(IsolatedMachine):
     @invariant()
     def publication_matches(self) -> None:
         if self.created:
+            assert (self.tree / "files").is_dir()
             parser = ConfigParser(interpolation=None)
             parser.read(self.tree / "metadata")
             app = parser["Application"]
@@ -498,6 +499,9 @@ if __name__ == "__main__":
     args, unittest_args = parser.parse_known_args()
     if args.target:
         reference = load_target(args.target)
+        if not (len(reference.adapter) == 2 and reference.adapter[0] == "python3"
+                and (args.target.parent / reference.adapter[1]).resolve() == ADAPTER):
+            parser.error("--target requires the reference adapter: python3 flatpak-adapter.py")
         # Only import build paths. The reference adapter owns all installation paths.
         TARGET = TargetConfig(reference.name, reference.cli, (), {
             key: value for key, value in reference.environment.items() if key in REFERENCE_BUILD_ENV
