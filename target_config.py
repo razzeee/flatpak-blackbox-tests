@@ -6,6 +6,9 @@ from pathlib import Path
 
 from json_validation import ValidationError, load_json, object_map, required, string, strings
 
+REFERENCE_BUILD_ENV = ("FLATPAK_BWRAP", "FLATPAK_DBUSPROXY", "FLATPAK_TRIGGERSDIR",
+                       "FLATPAK_VALIDATE_ICON", "FLATPAK_PORTAL", "LD_LIBRARY_PATH")
+
 
 @dataclass(frozen=True)
 class LibraryConfig:

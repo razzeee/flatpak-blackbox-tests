@@ -120,17 +120,16 @@ import os
 import sys
 from pathlib import Path
 
+from target_config import REFERENCE_BUILD_ENV
+
 suite, root = map(Path, sys.argv[1:])
 build = root / "build"
-helpers = ("FLATPAK_BWRAP", "FLATPAK_DBUSPROXY", "FLATPAK_TRIGGERSDIR",
-           "FLATPAK_VALIDATE_ICON", "FLATPAK_PORTAL")
 target = {
     "name": "Flatpak reference " + os.environ["FLATPAK_REFERENCE_COMMIT"],
     "cli": str(build / "app/flatpak"),
     "adapter": ["python3", str(suite / "flatpak-adapter.py")],
     "environment": {
-        **{key: os.environ[key] for key in helpers},
-        "LD_LIBRARY_PATH": str(build / "common"),
+        **{key: os.environ[key] for key in REFERENCE_BUILD_ENV},
         "BLACKBOX_SYSTEM_INSTALL_DIR": "/var/lib/flatpak",
         "BLACKBOX_SYSTEM_CONFIG_DIR": "/etc/flatpak",
         "BLACKBOX_SYSTEM_TEST_ROOT": str(root),

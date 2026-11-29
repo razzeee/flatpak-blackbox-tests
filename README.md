@@ -83,7 +83,7 @@ branches, publish repository summaries, and transfer snapshots by bundle. They
 check that unpublished branches stay out of remote listings, published metadata
 retains the chosen entry point, and imported refs retain their bundled commits.
 Together the models exercise 23 of the 45 top-level commands listed by Flatpak
-1.18.4 (51% command reach, excluding fixture preparation).
+1.18.4, excluding fixture preparation.
 
 The upstream track of the `Reference compatibility` workflow runs all models
 against its build of Flatpak `main` on pull requests, pushes to `main`, daily,
