@@ -13,6 +13,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from fixture_manifest import FixtureManifest
+from run import DiagnosticFailure
 from stateful_cli import FixtureSetupError, Publication, Remotes
 
 
@@ -68,6 +69,19 @@ class StatefulFailureTests(unittest.TestCase):
                 repr(("/usr/bin/flatpak", "config", "--user", "--unset", "languages")),
                 repr(("/usr/bin/flatpak", "install", "--user")),
             ])
+
+    def test_toggle_modes_keep_distinct_identities_on_timeout(self) -> None:
+        with TemporaryDirectory() as root:
+            machine = Remotes(Path(root))
+            self.addCleanup(machine.teardown)
+            errors = []
+            with patch("stateful_cli.execute", side_effect=DiagnosticFailure("timed out")):
+                for command in ("mask", "pin"):
+                    for flags in ((), ("--remove",)):
+                        with self.assertRaises(AssertionError) as caught:
+                            machine.cli(command, *flags, "org.example.App")
+                        errors.append(type(caught.exception))
+            self.assertEqual(len(set(errors)), 4)
 
     def test_fixture_error_aborts_generation(self) -> None:
         attempts = 0
