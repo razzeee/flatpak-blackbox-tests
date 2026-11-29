@@ -92,7 +92,9 @@ fresh sequences. On a generated failure, Hypothesis prints the shrunk sequence.
 To replay it, check out the failing revision, extract the `stateful-examples`
 artifact into `.hypothesis/examples/`, and rerun
 `uv run --locked stateful_cli.py --target /path/to/target.json -v` with a build
-of the Flatpak commit named in the stateful test log.
+of the Flatpak commit named in the stateful test log. The campaign accepts
+reference targets configured with `python3` and this suite's `flatpak-adapter.py`;
+it imports build-helper paths and creates its own isolated installation.
 
 ## Results
 
