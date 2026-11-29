@@ -10,6 +10,7 @@ from collections import Counter
 from collections.abc import Generator
 from configparser import ConfigParser
 from contextlib import contextmanager
+from functools import cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -27,13 +28,31 @@ from hypothesis.stateful import (
 
 from fixture_manifest import FixtureManifest, load_fixture
 from run import environment, execute, session_bus
-from target_config import TargetConfig, load_target, parse_environment
+from target_config import REFERENCE_BUILD_ENV, TargetConfig, load_target, parse_environment
 
 TARGET = TargetConfig("reference", "/usr/bin/flatpak", (), {}, {})
 ADAPTER = Path(__file__).with_name("flatpak-adapter.py").resolve()
 NAMES = st.sampled_from(("alpha", "beta", "gamma"))
 REPOS = st.sampled_from(("one", "two"))
 counts: Counter[str] = Counter()
+
+
+class FixtureSetupError(BaseException):
+    """Abort generation without shrinking an infrastructure error; unittest reports an error."""
+
+
+@contextmanager
+def fixture_setup() -> Generator[None, None, None]:
+    try:
+        yield
+    except Exception as error:
+        raise FixtureSetupError(f"stateful fixture setup failed: {error}") from error
+
+
+@cache
+def command_failure(operation: str) -> type[AssertionError]:
+    # Hypothesis groups failures by exception type and raise site, not message.
+    return type(f"Failed_{operation.replace('-', '_')}", (AssertionError,), {})
 
 
 @contextmanager
@@ -52,7 +71,8 @@ class IsolatedMachine(RuleBasedStateMachine):
     def __init__(self) -> None:
         super().__init__()
         self.installation = isolated_installation()
-        self.root, self.env = self.installation.__enter__()
+        with fixture_setup():
+            self.root, self.env = self.installation.__enter__()
         counts[f"{type(self).__name__} sequences"] += 1
 
     def teardown(self) -> None:
@@ -61,20 +81,37 @@ class IsolatedMachine(RuleBasedStateMachine):
     def command(self, *argv: str) -> str:
         result = execute(list(argv), self.env, self.root, [], timeout=15)
         if result.returncode:
-            raise RuntimeError(f"{argv} exited {result.returncode}: {result.stderr.strip()}")
+            raise command_failure(argv[1])(
+                f"{argv} exited {result.returncode}: {result.stderr.strip()}")
         return result.stdout
 
     def cli(self, command: str, *args: str) -> str:
         return self.command(TARGET.cli, command, "--user", *args).strip()
 
 
+@contextmanager
+def empty_repository() -> Generator[Path, None, None]:
+    with isolated_installation() as (root, env):
+        repo = root / "empty"
+        for argv in (["ostree", f"--repo={repo}", "init", "--mode=archive"],
+                     [TARGET.cli, "build-update-repo", str(repo)]):
+            result = execute(argv, env, root, [], timeout=15)
+            if result.returncode:
+                raise FixtureSetupError(f"cannot prepare empty repository: {argv}: {result.stderr}")
+        yield repo
+
+
 class Remotes(IsolatedMachine):
+    def __init__(self, empty_repo: Path) -> None:
+        super().__init__()
+        self.empty_repo = empty_repo
+        self.expected: dict[str, str] = {}
+
     @initialize()
     def create_repos(self) -> None:
-        for repo in ("one", "two"):
-            self.command("ostree", f"--repo={self.root / repo}", "init", "--mode=archive")
-            self.command(TARGET.cli, "build-update-repo", str(self.root / repo))
-        self.expected: dict[str, str] = {}
+        with fixture_setup():
+            for name in ("one", "two"):
+                shutil.copytree(self.empty_repo, self.root / name)
 
     @rule(name=NAMES, repo=REPOS)
     def add(self, name: str, repo: str) -> None:
@@ -122,7 +159,8 @@ class OverrideParser(ConfigParser):
 class Policy(IsolatedMachine):
     @initialize()
     def baseline(self) -> None:
-        self.defaults = {key: self.cli("config", "--get", key) for key in KEYS}
+        with fixture_setup():
+            self.defaults = {key: self.cli("config", "--get", key) for key in KEYS}
         self.config = self.defaults.copy()
         self.patterns: dict[str, set[str]] = {"mask": set(), "pin": set()}
         self.overrides: dict[str, dict[str, str]] = {app: {} for app in APPS}
@@ -190,7 +228,8 @@ class Lifecycle(IsolatedMachine):
 
     @initialize()
     def add_origin(self) -> None:
-        self.cli("remote-add", "--no-gpg-verify", "origin", (self.directory / "A").as_uri())
+        with fixture_setup():
+            self.cli("remote-add", "--no-gpg-verify", "origin", (self.directory / "A").as_uri())
 
     @precondition(lambda self: self.published == "A")
     @rule()
@@ -265,8 +304,6 @@ campaign = settings(
     max_examples=30, stateful_step_count=12, deadline=None, print_blob=True,
     derandomize=False, database=DirectoryBasedExampleDatabase(".hypothesis/examples"),
 )
-TestRemotes = Remotes.TestCase
-TestRemotes.settings = campaign
 TestPolicy = Policy.TestCase
 TestPolicy.settings = campaign
 
@@ -274,8 +311,9 @@ TestPolicy.settings = campaign
 class Publication(IsolatedMachine):
     """A staged branch is invisible until published; a bundle snapshots one published ref."""
 
-    def __init__(self, directory: Path, fixture: FixtureManifest) -> None:
+    def __init__(self, directory: Path, fixture: FixtureManifest, empty_repo: Path) -> None:
         super().__init__()
+        self.empty_repo = empty_repo
         self.directory = directory
         self.fixture = fixture
         self.tree = self.root / "tree"
@@ -294,13 +332,14 @@ class Publication(IsolatedMachine):
 
     @initialize()
     def repositories(self) -> None:
-        self.cli("remote-add", "--no-gpg-verify", "fixture", (self.directory / "A").as_uri())
-        self.cli("install", "-y", "fixture",
-                 f"runtime/{self.fixture['runtime']}/{self.fixture['arch']}/{self.fixture['branch']}")
-        for repo in (self.repo, self.mirror):
-            self.command("ostree", f"--repo={repo}", "init", "--mode=archive")
-            self.command(TARGET.cli, "build-update-repo", str(repo))
-            self.cli("remote-add", "--no-gpg-verify", repo.name, repo.as_uri())
+        with fixture_setup():
+            self.cli("remote-add", "--no-gpg-verify", "fixture", (self.directory / "A").as_uri())
+            runtime = self.fixture["runtime"]
+            self.cli("install", "-y", "fixture",
+                     f"runtime/{runtime}/{self.fixture['arch']}/{self.fixture['branch']}")
+            for repo in (self.repo, self.mirror):
+                shutil.copytree(self.empty_repo, repo)
+                self.cli("remote-add", "--no-gpg-verify", repo.name, repo.as_uri())
 
     @precondition(lambda self: not self.created)
     @rule()
@@ -401,13 +440,25 @@ class FixtureCase(unittest.TestCase):
         cls.manifest = load_fixture(cls.fixtures / "fixture.json")
 
 
+class TestRemotes(unittest.TestCase):
+    def test_remotes(self) -> None:
+        with empty_repository() as repo:
+            run_state_machine_as_test(  # type: ignore[no-untyped-call]
+                lambda: Remotes(repo), settings=campaign)
+
+
 class TestPublication(FixtureCase):
+    def setUp(self) -> None:
+        repository = empty_repository()
+        self.empty_repo = repository.__enter__()
+        self.addCleanup(repository.__exit__, None, None, None)
+
     def test_publication(self) -> None:
         run_state_machine_as_test(  # type: ignore[no-untyped-call]
-            lambda: Publication(self.fixtures, self.manifest), settings=campaign)
+            lambda: Publication(self.fixtures, self.manifest, self.empty_repo), settings=campaign)
 
     def test_promote_and_mirror(self) -> None:
-        machine = Publication(self.fixtures, self.manifest)
+        machine = Publication(self.fixtures, self.manifest, self.empty_repo)
         self.addCleanup(machine.teardown)
         machine.repositories()
         machine.create_tree()
@@ -448,10 +499,8 @@ if __name__ == "__main__":
     if args.target:
         reference = load_target(args.target)
         # Only import build paths. The reference adapter owns all installation paths.
-        build_keys = {"LD_LIBRARY_PATH", "FLATPAK_BWRAP", "FLATPAK_DBUSPROXY",
-                      "FLATPAK_TRIGGERSDIR", "FLATPAK_VALIDATE_ICON", "FLATPAK_PORTAL"}
         TARGET = TargetConfig(reference.name, reference.cli, (), {
-            key: value for key, value in reference.environment.items() if key in build_keys
+            key: value for key, value in reference.environment.items() if key in REFERENCE_BUILD_ENV
         }, {})
     print(f"Stateful target: {TARGET.name} ({TARGET.cli})", flush=True)
     try:
