@@ -27,7 +27,7 @@ from hypothesis.stateful import (
 )
 
 from fixture_manifest import FixtureManifest, load_fixture
-from run import environment, execute, session_bus
+from run import DiagnosticFailure, PrerequisiteError, environment, execute, session_bus
 from target_config import REFERENCE_BUILD_ENV, TargetConfig, load_target, parse_environment
 
 TARGET = TargetConfig("reference", "/usr/bin/flatpak", (), {}, {})
@@ -50,10 +50,10 @@ def fixture_setup() -> Generator[None, None, None]:
 
 
 @cache
-def command_failure(command: str, callsite: str, line: int) -> type[AssertionError]:
-    # Hypothesis keys on exception type and raise site. Distinguish model calls
-    # (including two modes of one command) without keying on generated arguments.
-    return type(f"Failed_{command.replace('-', '_')}_{callsite}_{line}", (AssertionError,), {})
+def command_failure(operation: tuple[str, ...]) -> type[AssertionError]:
+    # Hypothesis keys on exception type and raise site. Keep CLI modes distinct,
+    # but let generated values, ref names and temporary paths shrink together.
+    return type("Failed_" + "_".join(operation), (AssertionError,), {})
 
 
 @contextmanager
@@ -80,13 +80,16 @@ class IsolatedMachine(RuleBasedStateMachine):
         self.installation.__exit__(None, None, None)
 
     def command(self, *argv: str) -> str:
-        result = execute(list(argv), self.env, self.root, [], timeout=15)
+        operation = (argv[1], *(arg.partition("=")[0] if arg.startswith("-") else "ARG"
+                                for arg in argv[2:]))
+        try:
+            result = execute(list(argv), self.env, self.root, [], timeout=15)
+        except DiagnosticFailure as error:
+            raise command_failure(operation)(str(error)) from error
+        except (PrerequisiteError, OSError) as error:
+            raise FixtureSetupError(f"cannot execute {argv[0]}: {error}") from error
         if result.returncode:
-            caller = sys._getframe(1)
-            if caller.f_code is IsolatedMachine.cli.__code__:
-                caller = sys._getframe(2)
-            raise command_failure(argv[1], caller.f_code.co_name, caller.f_lineno)(
-                f"{argv} exited {result.returncode}: {result.stderr.strip()}")
+            raise command_failure(operation)(f"{argv} exited {result.returncode}: {result.stderr}")
         return result.stdout
 
     def cli(self, command: str, *args: str) -> str:
