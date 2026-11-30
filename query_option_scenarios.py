@@ -77,6 +77,36 @@ def _cached(driver: Driver, fixture: FixtureManifest, queries: FixtureQueries,
             _equal(driver, len(server.requests), before, "refreshed cache is queryable offline")
 
 
+def _list_tracking_commits(driver: Driver, repository: RepositoryServer, url: str,
+                          fixture: FixtureManifest) -> None:
+    app = f"app/{fixture['app']}/{fixture['arch']}/{fixture['branch']}"
+    first, second = fixture["commits"]["A"], fixture["commits"]["B"]
+    driver.check(first != second, "tracking scenario needs distinct commits")
+    driver.cli_success("remote-add", "--user", "--no-gpg-verify", "origin", url)
+    driver.cli_success("install", "--user", "--noninteractive", "origin", app)
+
+    def check_row(active: str, latest: str | None) -> None:
+        output = driver.cli_success("list", "--user", "--app",
+                                    "--columns=application,active,latest")
+        fields = output.split("\t")
+        driver.check(len(fields) == 3 and fields[0] == fixture["app"],
+                     f"expected one installed app row: {output!r}")
+        driver.check(len(fields[1]) >= 8 and active.startswith(fields[1]),
+                     f"active column must identify {active}: {output!r}")
+        if latest is None:
+            _equal(driver, fields[2], "-", "deployed and local tracking commits match")
+        else:
+            driver.check(len(fields[2]) >= 8 and latest.startswith(fields[2]),
+                         f"latest column must identify {latest}: {output!r}")
+
+    repository.version = "B"
+    check_row(first, None)
+    driver.cli_success("update", "--user", "--noninteractive", "--no-deploy", app)
+    check_row(first, second)
+    driver.cli_success("update", "--user", "--noninteractive", "--no-pull", app)
+    check_row(second, None)
+
+
 def _details(driver: Driver, command: str, options: tuple[str, ...],
              trailing: tuple[str, ...], expected: dict[str, str]) -> None:
     plain = driver.cli_success(command, "--user", *options, *trailing)
@@ -100,7 +130,9 @@ def run(driver: Driver, repository: RepositoryServer, url: str,
         fixture: FixtureManifest, name: str) -> None:
     from run import PrerequisiteError
 
-    del repository, url
+    if name == "query-options-list-tracking-commits":
+        _list_tracking_commits(driver, repository, url, fixture)
+        return
     queries = fixture.get("queries")
     if queries is None:
         raise PrerequisiteError("independent query fixtures required")
@@ -124,7 +156,30 @@ def run(driver: Driver, repository: RepositoryServer, url: str,
     def install(ref: str) -> None:
         driver.cli_success("install", "--user", "--noninteractive", "--no-related", "queries", ref)
 
-    if name == "query-options-list-all":
+    if name == "query-options-mixed-cached-updates":
+        install(app)
+        network_app = f"app/{fixture['app']}/{arch}/{branch}"
+        driver.cli_success("remote-add", "--user", "--no-gpg-verify", "network", url)
+        driver.cli_success("install", "--user", "--noninteractive", "network", network_app)
+        repository.version = "B"
+        args = ("remote-ls", "--user", "--updates", "--columns=ref")
+        _rows(driver, driver.cli_success(*args), {(network_app,)}, "only HTTP app has an update")
+        before = len(repository.requests)
+        _rows(driver, driver.cli_success(*args, "--cached"), {(network_app,)},
+              "enabled file remote preserves cached HTTP update")
+        _equal(driver, len(repository.requests), before, "cached updates make no HTTP requests")
+    elif name == "query-options-installed-agreement-name":
+        catalogue = root / queries["versions"]["A"]["appstream"]
+        if "Fixture privacy terms" not in catalogue.read_text():
+            raise PrerequisiteError("reprepare query fixtures with a named agreement section")
+        install(master)
+        info = driver.cli_success("info", "--user", master)
+        listing = driver.cli_success("list", "--user", "--app", "--columns=name,application")
+        driver.check(info.startswith("Query fixture - "),
+                     f"installed info must show the component name: {info!r}")
+        _rows(driver, listing,
+              {("Query fixture", queries["app"])}, "installed list uses the component name")
+    elif name == "query-options-list-all":
         selected = f"app/org.flatpak.Selection/{arch}/test"
         locale = f"runtime/org.flatpak.Selection.Locale/{arch}/test"
         install(selected)

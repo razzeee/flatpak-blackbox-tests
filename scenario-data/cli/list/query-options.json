@@ -40,6 +40,26 @@
       "references": [
         "doc/flatpak-list.xml"
       ]
+    },
+    {
+      "id": "query-options.list-tracking-commits",
+      "scenario": "query-options-list-tracking-commits",
+      "handler": "query_option_scenarios:run",
+      "drivers": [
+        "cli"
+      ],
+      "profile": "user",
+      "required_capabilities": [
+        "cli",
+        "user-installation",
+        "local-repository"
+      ],
+      "description": "Distinguish the local tracking commit from the published and deployed commits.",
+      "preconditions": "An installed app at A and a remote publishing a distinct commit B.",
+      "expected": "The active/latest columns progress from A/- to A/B after download and B/- after deployment.",
+      "references": [
+        "doc/flatpak-list.xml"
+      ]
     }
   ],
   "mappings": [
@@ -66,6 +86,19 @@
         {
           "id": "cli.option.list.--show-details",
           "rationale": "Both installed branches appear with their known architectures and commits in the documented all-columns form."
+        }
+      ]
+    },
+    {
+      "behavior_id": "query-options.list-tracking-commits",
+      "driver": "cli",
+      "profile": "user",
+      "requirements": [],
+      "rationale": "The active/latest columns progress from A/- to A/B after download and B/- after deployment.",
+      "surface_assertions": [
+        {
+          "id": "cli.option.list.--columns",
+          "rationale": "The active/latest columns progress from A/- to A/B after download and B/- after deployment."
         }
       ]
     }
