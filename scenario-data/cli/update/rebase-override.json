@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "behaviors": [
+    {
+      "id": "rebase.user-override",
+      "scenario": "rebase-user-override",
+      "handler": "cli_management_scenarios:rebase_override",
+      "drivers": [
+        "cli"
+      ],
+      "profile": "user",
+      "required_capabilities": [
+        "user-installation",
+        "local-repository",
+        "sandbox-execution"
+      ],
+      "description": "Check the proposed retention of a per-app environment override across an end-of-life rebase.",
+      "preconditions": "The old app has user data and a user override. The replacement ID has neither.",
+      "expected": "Updating replaces the old ref. The replacement reads the old data and sees the old per-app environment value without reapplying the override.",
+      "references": [
+        "doc/flatpak-update.xml",
+        "https://github.com/flatpak/flatpak/issues/3672",
+        "https://github.com/flatpak/flatpak/issues/6699"
+      ]
+    }
+  ],
+  "mappings": [
+    {
+      "behavior_id": "rebase.user-override",
+      "driver": "cli",
+      "profile": "user",
+      "requirements": [],
+      "rationale": "Observe the effective setting inside both sandboxes without prescribing a migration mechanism."
+    }
+  ]
+}

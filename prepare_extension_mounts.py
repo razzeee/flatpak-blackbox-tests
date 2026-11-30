@@ -11,6 +11,44 @@ from pathlib import Path
 from fixture_manifest import FixtureExtensionMounts, FixtureManifest
 
 
+def prepare_shared(reference_cli: str, output: Path, fixture: FixtureManifest) -> str:
+    repo = output / "shared-extension"
+    arch = fixture["arch"]
+    platform = fixture["runtime"]
+    extension = platform + ".SharedData"
+    with tempfile.TemporaryDirectory(prefix="shared-extension-") as temporary:
+        work = Path(temporary)
+
+        def export(tree: Path, branch: str, *flags: str) -> None:
+            subprocess.run([reference_cli, "build-export", "--disable-sandbox", f"--arch={arch}",
+                            *flags, str(repo), str(tree), branch], check=True)
+
+        runtime = work / "runtime"
+        shutil.copytree(output / fixture["assets"]["runtime_tree"], runtime, symlinks=True)
+        (runtime / "usr/share/shared-data").mkdir(parents=True)
+        (runtime / "metadata").write_text(
+            f"[Runtime]\nname={platform}\n[Extension {extension}]\n"
+            "directory=share/shared-data\nversion=shared\nautodelete=true\n")
+        for branch, app in (("first", "org.flatpak.First"), ("second", "org.flatpak.Second")):
+            export(runtime, branch, "--runtime")
+            tree = work / app
+            shutil.copytree(output / fixture["assets"]["app_tree"], tree, symlinks=True)
+            (tree / "metadata").write_text(
+                f"[Application]\nname={app}\nruntime={platform}/{arch}/{branch}\n"
+                f"sdk={platform}/{arch}/{branch}\ncommand=blackbox-probe\n")
+            export(tree, "test")
+
+        tree = work / "extension"
+        (tree / "files").mkdir(parents=True)
+        (tree / "usr").mkdir()
+        (tree / "metadata").write_text(
+            f"[Runtime]\nname={extension}\n[ExtensionOf]\nref=runtime/{platform}/{arch}/first\n")
+        (tree / "files/marker").write_text("shared runtime extension\n")
+        export(tree, "shared", "--runtime")
+        subprocess.run([reference_cli, "build-update-repo", str(repo)], check=True)
+    return repo.name
+
+
 def prepare(reference_cli: str, output: Path, fixture: FixtureManifest) -> FixtureExtensionMounts:
     root = output / "extension-mounts"
     root.mkdir()

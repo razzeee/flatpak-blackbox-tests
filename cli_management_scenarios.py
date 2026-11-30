@@ -47,6 +47,37 @@ def _remote_refs(driver: Driver, *options: str) -> set[str]:
                                   *options, "fixture").splitlines())
 
 
+def rebase_override(driver: Driver, repository: RepositoryServer, url: str,
+                    fixture: FixtureManifest, name: str) -> None:
+    from run import PrerequisiteError, RepositoryServer
+
+    tx = fixture.get("extras", {}).get("transactions")
+    if tx is None:
+        raise PrerequisiteError("independent transaction rebase fixtures required")
+    server = RepositoryServer(Path(fixture["directory"]) / tx["directory"])
+    old_id, new_id = tx["apps"]
+    old, new = (f"app/{app}/{fixture['arch']}/{fixture['branch']}" for app in (old_id, new_id))
+    marker = "/var/data/rebase-marker"
+    probe = "--command=/usr/bin/blackbox-probe"
+    with server.serving() as uri:
+        driver.cli_success("remote-add", "--user", "--no-gpg-verify", "fixture", uri)
+        _install(driver, old)
+        driver.cli_success("override", "--user", "--env=REBASE_MARKER=original", old_id)
+        _equal(driver, driver.cli_success("run", "--user", probe, old, "env", "REBASE_MARKER"),
+               "original", "old app sees the per-app override")
+        driver.cli_success("run", "--user", probe, old, "write", marker, "old app data")
+        server.version = "REBASE"
+        _update(driver, old)
+        _equal(driver, _refs(driver, "--app"), {new.removeprefix("app/")},
+               "update replaces the old app ID")
+        _commit(driver, new, tx["commits"]["REBASE"][new])
+        setting = driver.cli_call("run", "--user", probe, new, "env", "REBASE_MARKER")
+        _equal(driver, driver.cli_success("run", "--user", probe, new, "read", marker),
+               "old app data", "replacement can read the migrated app data")
+        driver.check(setting.returncode == 0 and setting.stdout.strip() == "original",
+                     f"replacement's first launch must retain REBASE_MARKER=original: {setting}")
+
+
 def _rich(driver: Driver, fixture: FixtureManifest, name: str) -> None:
     """Use independently reference-exported query refs, including competing arches."""
     queries = fixture["queries"]
