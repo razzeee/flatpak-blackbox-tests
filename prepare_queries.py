@@ -135,10 +135,17 @@ def prepare(reference_cli: str, output: Path,
                     metadata += (f"[Extension {extension}]\ndirectory=data\n"
                                  f"version={ext_branch}\nno-autodownload=true\n"
                                  "autodelete=true\n")
+                    agreement = ""
+                    if branch == "master":
+                        agreement = ('<agreement type="privacy"><agreement_section>'
+                                     '<name>Fixture privacy terms</name>'
+                                     '<description><p>Fixture terms.</p></description>'
+                                     '</agreement_section></agreement>')
                     xml = ('<?xml version="1.0" encoding="UTF-8"?>\n'
                            '<components version="0.8" origin="flatpak">\n'
                            '  <component type="desktop">'
                            f"<id>{app}</id><name>Query fixture</name>"
+                           f"{agreement}"
                            "<summary>Controlled query metadata</summary>"
                            f"<description><p>Query {search_term} "
                            "search description</p></description>"

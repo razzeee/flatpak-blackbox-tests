@@ -80,6 +80,26 @@
       "references": [
         "doc/flatpak-remote-ls.xml"
       ]
+    },
+    {
+      "id": "query-options.mixed-cached-updates",
+      "scenario": "query-options-mixed-cached-updates",
+      "handler": "query_option_scenarios:run",
+      "drivers": [
+        "cli"
+      ],
+      "profile": "user",
+      "required_capabilities": [
+        "cli",
+        "user-installation",
+        "local-repository"
+      ],
+      "description": "List cached updates across HTTP and file remotes.",
+      "preconditions": "Two installed apps from different origins; only the HTTP app has an update.",
+      "expected": "Ordinary and cached all-remotes listings contain only the HTTP app; the cached listing makes no HTTP requests.",
+      "references": [
+        "doc/flatpak-remote-ls.xml"
+      ]
     }
   ],
   "mappings": [
@@ -132,6 +152,23 @@
         {
           "id": "cli.option.remote-ls.--show-details",
           "rationale": "Detailed output equals all columns and exposes the expected arch, branch and commit for every selected app."
+        }
+      ]
+    },
+    {
+      "behavior_id": "query-options.mixed-cached-updates",
+      "driver": "cli",
+      "profile": "user",
+      "requirements": [],
+      "rationale": "Ordinary and cached all-remotes listings contain only the HTTP app; the cached listing makes no HTTP requests.",
+      "surface_assertions": [
+        {
+          "id": "cli.option.remote-ls.--cached",
+          "rationale": "Ordinary and cached all-remotes listings contain only the HTTP app; the cached listing makes no HTTP requests."
+        },
+        {
+          "id": "cli.option.remote-ls.--updates",
+          "rationale": "Ordinary and cached all-remotes listings contain only the HTTP app; the cached listing makes no HTTP requests."
         }
       ]
     }

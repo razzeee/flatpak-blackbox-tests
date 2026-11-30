@@ -40,6 +40,27 @@
       "references": [
         "doc/flatpak-info.xml"
       ]
+    },
+    {
+      "id": "query-options.installed-agreement-name",
+      "scenario": "query-options-installed-agreement-name",
+      "handler": "query_option_scenarios:run",
+      "drivers": [
+        "cli"
+      ],
+      "profile": "user",
+      "required_capabilities": [
+        "cli",
+        "user-installation",
+        "local-repository"
+      ],
+      "description": "Read the installed app name from its component.",
+      "preconditions": "Installed metainfo has distinct component and agreement section names.",
+      "expected": "Both info and the installed list display the component name.",
+      "references": [
+        "doc/flatpak-info.xml",
+        "doc/flatpak-list.xml"
+      ]
     }
   ],
   "mappings": [
@@ -66,6 +87,19 @@
         {
           "id": "cli.option.info.--show-extensions",
           "rationale": "Output identifies the matching installed extension and independent commit, excludes another branch and reflects uninstall."
+        }
+      ]
+    },
+    {
+      "behavior_id": "query-options.installed-agreement-name",
+      "driver": "cli",
+      "profile": "user",
+      "requirements": [],
+      "rationale": "Both info and the installed list display the component name.",
+      "surface_assertions": [
+        {
+          "id": "cli.option.list.--columns",
+          "rationale": "Both info and the installed list display the component name."
         }
       ]
     }
