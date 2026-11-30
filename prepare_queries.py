@@ -309,6 +309,8 @@ def prepare(reference_cli: str, output: Path,
     result["icons"] = {str(size): str((root / f"icon-{size}.png").relative_to(output))
                        for size in (64, 128)}
     result["extension_mounts"] = prepare_extension_mounts.prepare(reference_cli, output, fixture)
+    result["shared_extension_repo"] = prepare_extension_mounts.prepare_shared(
+        reference_cli, output, fixture)
     return {"queries": parse_queries(result, "fixture.queries", arch=arch)}
 
 

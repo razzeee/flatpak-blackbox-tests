@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "behaviors": [
+    {
+      "id": "cleanup.shared-runtime-extension",
+      "scenario": "cleanup-shared-runtime-extension",
+      "handler": "extension_mount_scenarios:shared_cleanup",
+      "drivers": [
+        "cli"
+      ],
+      "profile": "user",
+      "required_capabilities": [
+        "user-installation",
+        "local-repository",
+        "sandbox-execution",
+        "runtime-extensions"
+      ],
+      "description": "Clean up one unused runtime branch while another still uses their shared extension.",
+      "preconditions": "Two apps depend on different runtime branches that automatically install the same extension ref.",
+      "expected": "Both apps can read the extension marker. Cleaning up after the first uninstall removes its runtime but leaves the marker readable by the survivor. Cleaning up after the last uninstall leaves no refs.",
+      "references": [
+        "doc/flatpak-uninstall.xml",
+        "https://github.com/flatpak/flatpak/issues/6820"
+      ]
+    }
+  ],
+  "mappings": [
+    {
+      "behavior_id": "cleanup.shared-runtime-extension",
+      "driver": "cli",
+      "profile": "user",
+      "requirements": [
+        "cli.uninstall.user.unused"
+      ],
+      "rationale": "Exact ref sets and a sandbox read distinguish a still-used extension from an unreferenced runtime branch."
+    }
+  ]
+}

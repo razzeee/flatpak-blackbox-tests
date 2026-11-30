@@ -7,10 +7,45 @@ import configparser
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from cli_management_scenarios import _equal, _refs, _uninstall
 from fixture_manifest import FixtureManifest
 
 if TYPE_CHECKING:
     from run import Driver, RepositoryServer
+
+
+def shared_cleanup(driver: Driver, repository: RepositoryServer, url: str,
+                   fixture: FixtureManifest, name: str) -> None:
+    from run import PrerequisiteError
+
+    queries = fixture.get("queries")
+    if queries is None or "shared_extension_repo" not in queries:
+        raise PrerequisiteError("reprepare query fixtures with the shared runtime extension")
+    repo = Path(fixture["directory"]) / queries["shared_extension_repo"]
+    driver.cli_success("remote-add", "--user", "--no-gpg-verify", "shared", repo.as_uri())
+    arch, platform = fixture["arch"], fixture["runtime"]
+    first, second = (f"{app}/{arch}/test" for app in ("org.flatpak.First", "org.flatpak.Second"))
+    runtime1, runtime2 = (f"{platform}/{arch}/{branch}" for branch in ("first", "second"))
+    extension = f"{platform}.SharedData/{arch}/shared"
+    driver.cli_success("install", "--user", "--noninteractive", "shared", first, second)
+    _equal(driver, _refs(driver, "--all"), {first, second, runtime1, runtime2, extension},
+           "installing only the apps brings in both runtime branches and one shared extension")
+
+    def read_marker(app: str) -> None:
+        _equal(driver, driver.cli_success("run", "--user", app, "read",
+                                          "/usr/share/shared-data/marker"),
+               "shared runtime extension", f"{app} can read the extension")
+
+    read_marker(first)
+    read_marker(second)
+    _uninstall(driver, first)
+    _uninstall(driver, "--unused")
+    _equal(driver, _refs(driver, "--all"), {second, runtime2, extension},
+           "cleanup removes only the unused runtime branch")
+    read_marker(second)
+    _uninstall(driver, second)
+    _uninstall(driver, "--unused")
+    _equal(driver, _refs(driver, "--all"), set(), "last consumer releases the shared extension")
 
 
 def run(driver: Driver, repository: RepositoryServer, url: str,

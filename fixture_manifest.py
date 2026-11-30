@@ -109,6 +109,7 @@ class FixtureExtensionMounts(TypedDict):
 
 
 class FixtureQueries(_QueriesRequired, total=False):
+    shared_extension_repo: str
     search_kind_repo: str
     selection_repo: str
     selection_commits: dict[str, str]
@@ -376,6 +377,8 @@ def parse_queries(value: object, path: str, *, arch: str) -> FixtureQueries:
     }
     if "search_kind_repo" in data:
         result["search_kind_repo"] = _text(data, "search_kind_repo", path)
+    if "shared_extension_repo" in data:
+        result["shared_extension_repo"] = _text(data, "shared_extension_repo", path)
     if "selection_repo" in data:
         result["selection_repo"] = _text(data, "selection_repo", path)
         result["selection_commits"] = string_map(
