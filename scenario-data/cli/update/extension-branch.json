@@ -4,7 +4,7 @@
     {
       "id": "update.optional-extension-branch",
       "scenario": "update-optional-extension-branch",
-      "handler": "extension_mount_scenarios:branch_follow",
+      "handler": "extension_mount_scenarios:update_preserves_extension_selection",
       "drivers": [
         "cli"
       ],
@@ -16,7 +16,7 @@
       ],
       "description": "Update with an optional plugin selected on only one of two installed runtime branches.",
       "preconditions": "The remote publishes the plugin for both runtime branches. Only the 25.08 plugin is installed and the remote is unchanged.",
-      "expected": "An unqualified update succeeds and leaves the installed refs unchanged, including the absence of the 24.08 plugin.",
+      "expected": "An unqualified update does not propose installing the 24.08 plugin. A noninteractive update leaves the installed refs unchanged.",
       "references": [
         "doc/flatpak-update.xml",
         "https://github.com/flatpak/flatpak/issues/6700",
@@ -29,10 +29,8 @@
       "behavior_id": "update.optional-extension-branch",
       "driver": "cli",
       "profile": "user",
-      "requirements": [
-        "cli.update.user.all"
-      ],
-      "rationale": "Compare the complete installed ref set before and after updating all refs."
+      "requirements": [],
+      "rationale": "Check the proposed operations and installed refs for an unselected extension branch."
     }
   ]
 }
