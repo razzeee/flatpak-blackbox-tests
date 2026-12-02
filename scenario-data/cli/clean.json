@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "behaviors": [
+    {
+      "id": "clean.extra-data",
+      "scenario": "clean-extra-data",
+      "handler": "clean_scenarios:run",
+      "drivers": [
+        "cli"
+      ],
+      "profile": "user",
+      "required_capabilities": [
+        "user-installation",
+        "local-repository"
+      ],
+      "description": "Clean cached extra data without damaging a deployed application.",
+      "preconditions": "A user-installed OSTree app downloads a known installer from a disposable loopback server.",
+      "expected": "Offline reinstall succeeds after dry-run, fails after cleanup and preserves deployed bytes and commit. Online reinstall downloads the installer again.",
+      "references": [
+        "https://github.com/flatpak/flatpak/pull/6955"
+      ]
+    }
+  ],
+  "mappings": [
+    {
+      "behavior_id": "clean.extra-data",
+      "driver": "cli",
+      "profile": "user",
+      "requirements": [],
+      "rationale": "Exercise the proposed clean command before it is present in the reference interface catalogue."
+    }
+  ]
+}
