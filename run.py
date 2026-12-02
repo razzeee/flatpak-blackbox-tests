@@ -10,6 +10,7 @@ import selectors
 import shlex
 import shutil
 import signal
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -202,7 +203,8 @@ class RepositoryServer:
         self.requests: list[RepositoryRequest] = []
 
     @contextmanager
-    def serving(self, *, on_cleanup: Callable[[], None] | None = None) -> Generator[
+    def serving(self, *, on_cleanup: Callable[[], None] | None = None,
+                tls: ssl.SSLContext | None = None) -> Generator[
         str, None, None
     ]:
         repository = self
@@ -230,10 +232,13 @@ class RepositoryServer:
         thread_started = False
         shutdown_complete = False
         try:
+            if tls is not None:
+                server.socket = tls.wrap_socket(server.socket, server_side=True)
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             thread_started = True
-            yield f"http://127.0.0.1:{server.server_port}"
+            scheme = "https" if tls is not None else "http"
+            yield f"{scheme}://127.0.0.1:{server.server_port}"
         finally:
             if on_cleanup is not None:
                 on_cleanup()

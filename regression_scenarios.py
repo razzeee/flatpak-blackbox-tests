@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import ssl
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -48,6 +49,65 @@ class PreparedRepository:
         self.ostree("summary", "--update")
         (self.path / "summary.idx").unlink(missing_ok=True)
         return commit
+
+
+def https_locale_update(driver: Driver, repository: RepositoryServer, url: str,
+                       fixture: FixtureManifest, name: str) -> None:
+    from run import DiagnosticFailure, PrerequisiteError, RepositoryServer
+
+    bundle = Path(driver.env.get("BLACKBOX_CA_BUNDLE", "/etc/ssl/certs/ca-certificates.crt"))
+    if not bundle.is_absolute() or not bundle.is_file():
+        raise PrerequisiteError("HTTPS update requires the target's default CA bundle file")
+    cert = driver.root / "localhost.pem"
+    key = driver.root / "localhost.key"
+    generated = driver.external_call([
+        "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+        "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1",
+        "-keyout", str(key), "-out", str(cert),
+    ], "setup")
+    if generated.returncode:
+        raise DiagnosticFailure(f"cannot generate HTTPS fixture: {generated.stderr}")
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.minimum_version = ssl.TLSVersion.TLSv1_2
+    tls.load_cert_chain(cert, key)
+    namespace = ["bwrap", "--die-with-parent", "--ro-bind", "/", "/",
+                 "--bind", str(driver.root), str(driver.root),
+                 "--ro-bind", str(cert), str(bundle.resolve()), "--"]
+    probe = driver.external_call([*namespace, "true"], "setup")
+    if probe.returncode:
+        raise PrerequisiteError(f"cannot mount the private CA bundle: {probe.stderr}")
+
+    repo = PreparedRepository(driver, fixture)
+    locale = fixture["app"] + ".Locale"
+    suffix = f"{fixture['arch']}/{fixture['branch']}"
+    ref = f"runtime/{locale}/{suffix}"
+    tree = driver.root / "locale"
+    language = tree / "files/en"
+    language.mkdir(parents=True)
+    (tree / "metadata").write_text(
+        f"[Runtime]\nname={locale}\n[ExtensionOf]\nref=app/{fixture['app']}/{suffix}\n")
+    marker = language / "message"
+    marker.write_text("first\n")
+    first = repo.commit(tree, ref, "First locale")
+    driver.setup_cli_success("remote-add", "--user", "--no-gpg-verify", "locale", str(repo.path))
+    options = ["--user", "--noninteractive", "--no-deps", "--no-related"]
+    driver.setup_cli_success("install", *options, "locale", ref)
+    driver.query(ref, first)
+
+    marker.write_text("second\n")
+    second = repo.commit(tree, ref, "Updated locale")
+    https = RepositoryServer(repo.path.parent)
+    https.version = repo.path.name
+    with https.serving(tls=tls) as remote:
+        driver.setup_cli_success("remote-modify", "--user", f"--url={remote}", "locale")
+        command = [driver.cli, "update", *options, ref]
+        result = driver.external_call([*namespace, *command], "cli")
+        driver.evidence[-1]["cli_argv"] = command
+        driver.check(result.returncode == 0, f"HTTPS update failed: {result.stderr}")
+        driver.query(ref, second)
+        driver.check("Treating remote fetch error as non-fatal" not in result.stderr,
+                     f"update reported a remote fetch failure: {result.stderr}")
+        driver.check(bool(https.requests), "update must fetch from the HTTPS remote")
 
 
 def _repair_pins(driver: Driver, fixture: FixtureManifest, app: str, runtime: str) -> None:

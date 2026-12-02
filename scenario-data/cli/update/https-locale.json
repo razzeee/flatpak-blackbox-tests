@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "behaviors": [
+    {
+      "id": "update.https-locale",
+      "scenario": "update-https-locale",
+      "handler": "regression_scenarios:https_locale_update",
+      "drivers": [
+        "cli"
+      ],
+      "profile": "user",
+      "required_capabilities": [
+        "user-installation",
+        "local-repository"
+      ],
+      "description": "Update an installed Locale extension over HTTPS using the default CA bundle.",
+      "preconditions": "A first Locale commit is installed from a local repository. A loopback HTTPS remote serves the second commit and its certificate is trusted in a private mount namespace.",
+      "expected": "The update succeeds and info reports the exact second commit.",
+      "references": [
+        "doc/flatpak-update.xml",
+        "https://github.com/flatpak/flatpak/pull/6764",
+        "https://github.com/flatpak/flatpak/pull/6921"
+      ]
+    }
+  ],
+  "mappings": [
+    {
+      "behavior_id": "update.https-locale",
+      "driver": "cli",
+      "profile": "user",
+      "requirements": [],
+      "rationale": "The installed commit distinguishes a completed HTTPS update from a silent no-op."
+    }
+  ]
+}
