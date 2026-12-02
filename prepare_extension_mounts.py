@@ -11,6 +11,31 @@ from pathlib import Path
 from fixture_manifest import FixtureExtensionMounts, FixtureManifest
 
 
+def prepare_branch_follow(reference_cli: str, output: Path, fixture: FixtureManifest) -> str:
+    repo = output / "extension-branch-follow"
+    platform, arch = fixture["runtime"], fixture["arch"]
+    point = platform + ".Plugin"
+    with tempfile.TemporaryDirectory(prefix="extension-branch-") as temporary:
+        parent = Path(temporary) / "parent"
+        (parent / "usr/lib/plugins").mkdir(parents=True)
+        (parent / "files").mkdir()
+        (parent / "metadata").write_text(
+            f"[Runtime]\nname={platform}\n[Extension {point}]\ndirectory=lib/plugins\n"
+            "subdirectories=true\nno-autodownload=true\n")
+        plugin = Path(temporary) / "plugin"
+        (plugin / "usr").mkdir(parents=True)
+        (plugin / "files").mkdir()
+        for branch in ("24.08", "25.08"):
+            (plugin / "metadata").write_text(
+                f"[Runtime]\nname={point}.Example\n[ExtensionOf]\n"
+                f"ref=runtime/{platform}/{arch}/{branch}\n")
+            for tree in (parent, plugin):
+                subprocess.run([reference_cli, "build-export", "--runtime", "--disable-sandbox",
+                                f"--arch={arch}", str(repo), str(tree), branch], check=True)
+        subprocess.run([reference_cli, "build-update-repo", str(repo)], check=True)
+    return repo.name
+
+
 def prepare_shared(reference_cli: str, output: Path, fixture: FixtureManifest) -> str:
     repo = output / "shared-extension"
     arch = fixture["arch"]
