@@ -14,6 +14,30 @@ if TYPE_CHECKING:
     from run import Driver, RepositoryServer
 
 
+def branch_follow(driver: Driver, repository: RepositoryServer, url: str,
+                  fixture: FixtureManifest, name: str) -> None:
+    from run import PrerequisiteError
+
+    queries = fixture.get("queries")
+    if queries is None or "branch_follow_repo" not in queries:
+        raise PrerequisiteError("reprepare query fixtures with both optional extension branches")
+    repo = Path(fixture["directory"]) / queries["branch_follow_repo"]
+    driver.cli_success("remote-add", "--user", "--no-gpg-verify", "plugins", repo.as_uri())
+    platform, arch = fixture["runtime"], fixture["arch"]
+    parents = [f"{platform}/{arch}/{branch}" for branch in ("24.08", "25.08")]
+    plugins = [f"{platform}.Plugin.Example/{arch}/{branch}" for branch in ("24.08", "25.08")]
+    available = driver.cli_success("remote-ls", "--user", "--all", "--columns=ref", "plugins")
+    _equal(driver, set(available.splitlines()), {f"runtime/{ref}" for ref in parents + plugins},
+           "both parent and optional extension branches are published")
+    driver.cli_success("install", "--user", "--noninteractive", "plugins", *parents)
+    driver.cli_success("install", "--user", "--noninteractive", "plugins", plugins[1])
+    expected = {*parents, plugins[1]}
+    _equal(driver, _refs(driver, "--all"), expected, "only the newer plugin is selected")
+    driver.cli_success("update", "--user", "--noninteractive")
+    _equal(driver, _refs(driver, "--all"), expected,
+           "update must not install the older branch of the optional plugin")
+
+
 def shared_cleanup(driver: Driver, repository: RepositoryServer, url: str,
                    fixture: FixtureManifest, name: str) -> None:
     from run import PrerequisiteError
