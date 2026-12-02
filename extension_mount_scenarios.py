@@ -14,8 +14,8 @@ if TYPE_CHECKING:
     from run import Driver, RepositoryServer
 
 
-def branch_follow(driver: Driver, repository: RepositoryServer, url: str,
-                  fixture: FixtureManifest, name: str) -> None:
+def update_preserves_extension_selection(driver: Driver, repository: RepositoryServer, url: str,
+                                         fixture: FixtureManifest, name: str) -> None:
     from run import PrerequisiteError
 
     queries = fixture.get("queries")
@@ -24,15 +24,25 @@ def branch_follow(driver: Driver, repository: RepositoryServer, url: str,
     repo = Path(fixture["directory"]) / queries["branch_follow_repo"]
     driver.cli_success("remote-add", "--user", "--no-gpg-verify", "plugins", repo.as_uri())
     platform, arch = fixture["runtime"], fixture["arch"]
-    parents = [f"{platform}/{arch}/{branch}" for branch in ("24.08", "25.08")]
-    plugins = [f"{platform}.Plugin.Example/{arch}/{branch}" for branch in ("24.08", "25.08")]
+    older_branch, selected_branch = "24.08", "25.08"
+    branches = (older_branch, selected_branch)
+    parents = [f"{platform}/{arch}/{branch}" for branch in branches]
+    plugin_id = f"{platform}.Plugin.Example"
+    plugins = [f"{plugin_id}/{arch}/{branch}" for branch in branches]
+    selected_plugin = f"{plugin_id}/{arch}/{selected_branch}"
     available = driver.cli_success("remote-ls", "--user", "--all", "--columns=ref", "plugins")
     _equal(driver, set(available.splitlines()), {f"runtime/{ref}" for ref in parents + plugins},
            "both parent and optional extension branches are published")
     driver.cli_success("install", "--user", "--noninteractive", "plugins", *parents)
-    driver.cli_success("install", "--user", "--noninteractive", "plugins", plugins[1])
-    expected = {*parents, plugins[1]}
+    driver.cli_success("install", "--user", "--noninteractive", "plugins", selected_plugin)
+    expected = {*parents, selected_plugin}
     _equal(driver, _refs(driver, "--all"), expected, "only the newer plugin is selected")
+    # Closed stdin leaves any proposed install unconfirmed.
+    proposal = driver.cli_call("update", "--user")
+    output = f"{proposal.stdout}\n{proposal.stderr}"
+    proposed = any(plugin_id in line and older_branch in line for line in output.splitlines())
+    driver.check(not proposed, f"update proposed the unselected plugin branch: {output.strip()}")
+    driver.check(proposal.returncode == 0, f"update with nothing to do failed: {output.strip()}")
     driver.cli_success("update", "--user", "--noninteractive")
     _equal(driver, _refs(driver, "--all"), expected,
            "update must not install the older branch of the optional plugin")
