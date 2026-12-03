@@ -61,6 +61,15 @@ class ExpectedFailureGateTests(unittest.TestCase):
                 report["results"][0]["behavior_id"] = behavior_id
                 self.assertTrue(run.expected_scenario_failures_only(report, 1))
 
+    def test_missing_target_features_are_informational_with_or_without_assertions(self) -> None:
+        for statuses in ({"passed", "unsupported"}, {"passed", "failed", "unsupported"}):
+            with self.subTest(statuses=statuses):
+                report = self.report(statuses)
+                unsupported = next(case for case in report["results"]
+                                   if case["status"] == "unsupported")
+                unsupported["target_feature_unavailable"] = True
+                self.assertTrue(run.expected_scenario_failures_only(report, 1))
+
     def test_setup_and_report_integrity_failures_cannot_be_allowed(self) -> None:
         report = self.report({"failed"})
         report["setup_error"] = "setup failed"
