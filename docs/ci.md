@@ -8,11 +8,12 @@ Python 3.10 and 3.14, and the full compatibility suite against upstream Flatpak
 releases. Scheduled runs start at 21:00 in the `Europe/Berlin` timezone.
 The [workflows](../.github/workflows/) support manual runs from GitHub Actions.
 
-Scenario assertion failures remain visible but do not
-fail CI when they are the only failures and the complete report passes integrity
-and coverage verification. Stateful CLI assertion failures are also reported
+Scenario assertion failures and cases skipped because the target lacks a probed
+CLI option or public library API remain visible without failing CI when the
+report is complete, passes integrity and coverage verification, and contains
+no other failures. Stateful CLI assertion failures are also reported
 without failing a completed campaign. Incomplete runs and setup,
-prerequisite, unsupported-capability, cleanup, integrity, and reporting failures
+prerequisite, runner capability, cleanup, integrity, and reporting failures
 still fail CI. Reports and diagnostic logs are uploaded even when a run fails.
 
 ## Baselines

@@ -86,7 +86,7 @@ def failure_status(error: Exception) -> str:
 
 def expected_scenario_failures_only(report: RunReport, status: int,
                                     summary_delivered: bool = True) -> bool:
-    """Allow only completed reports whose sole failure is a scenario assertion."""
+    """Allow completed reports with assertions or unavailable target features."""
     results = report.get("results", [])
     case_statuses = {result["status"] for result in results}
     return (
@@ -94,8 +94,10 @@ def expected_scenario_failures_only(report: RunReport, status: int,
         and summary_delivered
         and report.get("complete") is True
         and "setup_error" not in report
-        and "failed" in case_statuses
-        and case_statuses <= {"passed", "failed", "not-selected"}
+        and not case_statuses.isdisjoint({"failed", "unsupported"})
+        and case_statuses <= {"passed", "failed", "unsupported", "not-selected"}
+        and all(result.get("target_feature_unavailable") for result in results
+                if result["status"] == "unsupported")
         and report.get("artifact_integrity", {}).get("status") == "verified"
         and report.get("coverage", {}).get("verification", {}).get("status") == "current"
     )
@@ -653,8 +655,8 @@ def main(*, clock: Callable[[], float] = monotonic) -> int:
     parser.add_argument("--output", required=True, type=Path, help="new results directory")
     parser.add_argument("--driver", choices=["cli", "library", "all"], default="all")
     parser.add_argument("--allow-expected-failures", action="store_true",
-                        help="return success only when completed scenario assertions are the "
-                             "sole failures and report integrity is verified")
+                        help="allow assertion failures and unavailable target features "
+                             "in completed, verified reports")
     parser.add_argument("--color", choices=["auto", "always", "never"], default="auto",
                         help="console color (nonempty NO_COLOR overrides all modes)")
     try:
@@ -833,6 +835,7 @@ def main(*, clock: Callable[[], float] = monotonic) -> int:
                         result.update({
                             "status": "unsupported",
                             "error": "Public library APIs unavailable: " + ", ".join(unavailable),
+                            "target_feature_unavailable": True,
                         })
                         status = 1
                         console.case_finished(result)
@@ -887,6 +890,8 @@ def main(*, clock: Callable[[], float] = monotonic) -> int:
                 except (PrerequisiteError, ContractFailure, UnsupportedCapability,
                         OSError, ValueError, KeyError, TypeError) as error:
                     result.update({"status": failure_status(error), "error": str(error)})
+                    if isinstance(error, UnsupportedCapability):
+                        result["target_feature_unavailable"] = True
                     status = 1
                 finally:
                     begin_cleanup()

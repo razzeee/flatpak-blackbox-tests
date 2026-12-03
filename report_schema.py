@@ -90,6 +90,7 @@ class CaseResult(_CaseStatus, total=False):
     target_version: str | None
     required_capabilities: list[str]
     unsupported_capabilities: dict[str, str]
+    target_feature_unavailable: bool
     state_directory: str
     repository_requests: list[RepositoryRequest]
 
