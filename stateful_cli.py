@@ -4,6 +4,7 @@
 import argparse
 import json
 import os
+import re
 import shutil
 import stat
 import sys
@@ -115,6 +116,9 @@ class IsolatedMachine(RuleBasedStateMachine):
         except (PrerequisiteError, OSError) as error:
             raise FixtureSetupError(f"cannot execute {argv[0]}: {error}") from error
         if result.returncode:
+            if re.search(r"min-free-space-(?:percent '\d+%'|size \d+MB) would be exceeded",
+                         result.stderr):
+                raise FixtureSetupError(f"installation free-space reserve: {result.stderr}")
             space = os.statvfs(self.root)
             if space.f_bavail == 0 or (space.f_files and space.f_favail == 0):
                 raise FixtureSetupError(f"installation filesystem exhausted: {result.stderr}")
