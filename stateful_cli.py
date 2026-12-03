@@ -391,6 +391,11 @@ class Publication(IsolatedMachine):
         return f"app/{self.name}/{self.fixture['arch']}/{branch}"
 
     @initialize()
+    def initialize_publication(self) -> None:
+        self.repositories()
+        self.publication_matches()
+        self.create_tree()
+
     def repositories(self) -> None:
         with fixture_setup():
             self.cli("remote-add", "--no-gpg-verify", "fixture", (self.directory / "A").as_uri())
@@ -401,8 +406,6 @@ class Publication(IsolatedMachine):
                 shutil.copytree(self.empty_repo, repo)
                 self.cli("remote-add", "--no-gpg-verify", repo.name, repo.as_uri())
 
-    @precondition(lambda self: not self.created)
-    @rule()
     def create_tree(self) -> None:
         runtime = self.fixture["runtime"]
         self.command(TARGET.cli, "build-init", str(self.tree), self.name, runtime, runtime,
