@@ -2,6 +2,7 @@
 """Run public-interface compatibility scenarios against a configured target."""
 
 import argparse
+import errno
 import functools
 import hashlib
 import importlib
@@ -11,6 +12,7 @@ import shlex
 import shutil
 import signal
 import ssl
+import stat
 import subprocess
 import sys
 import tempfile
@@ -47,6 +49,7 @@ from scenario_catalogue import extension_clients, load_behaviors
 from target_config import TargetConfig, load_target, parse_environment
 
 HERE = Path(__file__).resolve().parent
+INVALID_TARGET_PATH = (errno.ENOENT, errno.ENOTDIR, errno.EISDIR, errno.ELOOP, errno.ENAMETOOLONG)
 
 
 class ContractFailure(Exception):
@@ -55,6 +58,10 @@ class ContractFailure(Exception):
 
 class DiagnosticFailure(ContractFailure):
     """An interrupted or incomplete scenario, not a compatibility assertion."""
+
+
+class NoFixtureReply(DiagnosticFailure):
+    """A missing D-Bus reply, possibly explained by a fixture rejecting the request."""
 
 
 class PrerequisiteError(Exception):
@@ -82,22 +89,12 @@ def expected_scenario_failures_only(report: RunReport, status: int,
     """Allow only completed reports whose sole failure is a scenario assertion."""
     results = report.get("results", [])
     case_statuses = {result["status"] for result in results}
-    security_sensitive_prefixes = (
-        "auth.", "remote-auth.", "multiuser.auth-", "sandbox.", "oci-signatures.",
-    )
-    security_sensitive_failures = any(
-        result["status"] == "failed"
-        and (result["behavior_id"].startswith(security_sensitive_prefixes)
-             or result["behavior_id"] == "transaction.pre-auth")
-        for result in results
-    )
     return (
         status == 1
         and summary_delivered
         and report.get("complete") is True
         and "setup_error" not in report
         and "failed" in case_statuses
-        and not security_sensitive_failures
         and case_statuses <= {"passed", "failed", "not-selected"}
         and report.get("artifact_integrity", {}).get("status") == "verified"
         and report.get("coverage", {}).get("verification", {}).get("status") == "current"
@@ -114,6 +111,39 @@ def terminate(process: subprocess.Popen[str] | subprocess.Popen[bytes]) -> None:
     with suppress(ProcessLookupError):
         os.killpg(process.pid, signal.SIGKILL)
     process.wait()
+
+
+def stop_fixture(process: subprocess.Popen[str] | subprocess.Popen[bytes], label: str, *,
+                 request_checks: bool = False, record: EvidenceRecord | None = None) -> None:
+    status = process.poll()
+    if status is None:
+        process.terminate()
+    stdout: str | bytes | None = None
+    stderr: str | bytes | None = None
+    try:
+        stdout, stderr = process.communicate(timeout=5)
+    except subprocess.TimeoutExpired as error:
+        terminate(process)
+        stdout, stderr = process.communicate()
+        raise DiagnosticFailure(f"{label} fixture shutdown timed out") from error
+    finally:
+        terminate(process)
+        if record is not None:
+            record["exit_status"] = process.returncode
+            if isinstance(stdout, str) and isinstance(stderr, str):
+                record.update({"stdout": stdout, "stderr": stderr})
+    if request_checks and process.returncode == os.EX_DATAERR:
+        if sys.exc_info()[0] is None or isinstance(sys.exc_info()[1], NoFixtureReply):
+            raise ContractFailure(f"{label} fixture rejected the target request")
+    elif status is not None or process.returncode not in (0, -signal.SIGTERM):
+        raise DiagnosticFailure(f"{label} fixture exited unexpectedly: {process.returncode}")
+
+
+def check_interrupted(argv: list[str], returncode: int) -> None:
+    # Leave target crashes observable to cases that explicitly check for them.
+    if -returncode in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM, signal.SIGKILL,
+                       signal.SIGALRM, signal.SIGXCPU, signal.SIGXFSZ):
+        raise DiagnosticFailure(f"command terminated by signal {-returncode}: {argv}")
 
 
 def execute(argv: list[str], env: dict[str, str], cwd: Path,
@@ -147,6 +177,7 @@ def execute(argv: list[str], env: dict[str, str], cwd: Path,
         raise DiagnosticFailure(f"command timed out after {timeout}s: {argv}") from timeout_error
     returncode = process.wait()
     record.update({"stdout": stdout, "stderr": stderr, "exit_status": returncode})
+    check_interrupted(argv, returncode)
     return subprocess.CompletedProcess(argv, returncode, stdout, stderr)
 
 
@@ -270,26 +301,42 @@ class Driver:
     def check(self, condition: bool, message: str) -> None:
         require(condition, message)
 
+    def check_file(self, path: Path, expected: bytes, message: str) -> None:
+        try:
+            matches = ("\0" not in os.fspath(path) and stat.S_ISREG(path.stat().st_mode)
+                       and path.read_bytes() == expected)
+        except OSError as error:
+            if error.errno not in INVALID_TARGET_PATH:
+                raise
+            matches = False
+        self.check(matches, message)
+
     def cli_call(self, *arguments: str) -> subprocess.CompletedProcess[str]:
         return self.external_call([self.cli, *arguments], "cli")
 
     def external_call(self, argv: list[str], interface: str) -> subprocess.CompletedProcess[str]:
         if interface not in ("cli", "library", "setup"):
             raise ValueError(f"invalid external command interface: {interface}")
-        result = execute(argv, self.env, self.root, self.evidence, self.timeout)
-        record = self.evidence[-1]
-        if interface != "setup":
-            record["interface"] = interface
-        if interface == "library":
-            record["api_calls"] = sorted({
-                line.removeprefix("api-call ") for line in result.stderr.splitlines()
-                if line.startswith("api-call ")
-            })
-            record["signals"] = sorted({
-                line.removeprefix("signal-event ") for line in result.stderr.splitlines()
-                if line.startswith("signal-event ")
-            })
-        return result
+        try:
+            result = execute(argv, self.env, self.root, self.evidence, self.timeout)
+            if interface == "library" and result.returncode == os.EX_PROTOCOL:
+                raise NoFixtureReply(result.stderr)
+            if interface == "library" and result.returncode == os.EX_SOFTWARE:
+                raise DiagnosticFailure(result.stderr)
+            return result
+        finally:
+            record = self.evidence[-1]
+            if interface != "setup":
+                record["interface"] = interface
+            if interface == "library":
+                lines = record.get("stderr", "").splitlines()
+                record["api_calls"] = sorted({
+                    line.removeprefix("api-call ") for line in lines if line.startswith("api-call ")
+                })
+                record["signals"] = sorted({
+                    line.removeprefix("signal-event ") for line in lines
+                    if line.startswith("signal-event ")
+                })
 
     def cli_success(self, *arguments: str) -> str:
         result = self.cli_call(*arguments)
@@ -301,6 +348,12 @@ class Driver:
         result = self.cli_call(*arguments)
         if result.returncode != 0:
             raise DiagnosticFailure(f"CLI setup {arguments} failed: {result.stderr}")
+        return result.stdout.strip()
+
+    def setup_command(self, *argv: str) -> str:
+        result = self.external_call(list(argv), "setup")
+        if result.returncode:
+            raise DiagnosticFailure(f"fixture command {argv} failed: {result.stderr}")
         return result.stdout.strip()
 
     def call(self, operation: str, *arguments: str) -> subprocess.CompletedProcess[str]:

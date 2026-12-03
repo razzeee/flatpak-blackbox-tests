@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 
 def _credential_install(driver: Driver, ref: str) -> subprocess.CompletedProcess[str]:
     """Answer credential prompts only after observing them, under a bounded PTY."""
-    from run import DiagnosticFailure, terminate
+    from run import DiagnosticFailure, check_interrupted, terminate
 
     argv = [driver.cli, "install", "--user", "--assumeyes", "fixture", ref]
     master, slave = pty.openpty()
@@ -74,15 +74,43 @@ def _credential_install(driver: Driver, ref: str) -> subprocess.CompletedProcess
         os.close(master)
         record.update({"stdout": output.decode(errors="replace"), "stderr": "",
                        "exit_status": process.returncode})
+    check_interrupted(argv, process.returncode)
     driver.check(answered == len(prompts), "-y must still request username and password")
     return subprocess.CompletedProcess(argv, process.returncode,
                                        output.decode(errors="replace"), "")
 
 
+def build_authenticator(driver: Driver, output: Path, *compiler_flags: str) -> None:
+    gio_flags = driver.setup_command("pkg-config", "--cflags", "--libs", "gio-2.0")
+    driver.setup_command("cc", "-Wall", "-Wextra", "-Werror", *compiler_flags, "-o", str(output),
+                         str(Path(__file__).with_name("fixture-auth-service.c")),
+                         *shlex.split(gio_flags))
+
+
+def _wait_authenticator(service: subprocess.Popen[bytes], log_path: Path) -> None:
+    from run import DiagnosticFailure
+
+    deadline = time.monotonic() + 5
+    while "service-ready" not in (text := log_path.read_text()):
+        if service.poll() is not None or time.monotonic() >= deadline:
+            raise DiagnosticFailure(f"authenticator fixture did not become ready: {text}")
+        time.sleep(0.02)
+
+
+def _record_authenticator(driver: Driver, service: subprocess.Popen[bytes], log_path: Path,
+                          mode: str, observation: str) -> None:
+    from run import stop_fixture
+
+    record: EvidenceRecord = {"observation": observation, "mode": mode}
+    driver.evidence.append(record)
+    try:
+        stop_fixture(service, "authenticator", request_checks=True, record=record)
+    finally:
+        record["data"] = log_path.read_text(errors="replace")
+
+
 def _cli_interaction(driver: Driver, fixture: FixtureManifest, binary: Path,
                      directory: Path) -> None:
-    from run import terminate
-
     extra = fixture["extras"]["auth"]
     with protected_server(driver, directory, extra["payloads"]) as (auth_url, requests):
         driver.setup_success("remote", auth_url)
@@ -99,11 +127,7 @@ def _cli_interaction(driver: Driver, fixture: FixtureManifest, binary: Path,
                     [str(binary), mode, extra["ref"], extra["commit"], "", auth_url],
                     env=driver.env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
                 try:
-                    deadline = time.monotonic() + 5
-                    while "service-ready" not in log_path.read_text():
-                        driver.check(service.poll() is None, log_path.read_text())
-                        driver.check(time.monotonic() < deadline, "CLI authenticator startup")
-                        time.sleep(0.02)
+                    _wait_authenticator(service, log_path)
                     before = len(requests)
                     result = (_credential_install(driver, extra["ref"]) if mode == "basic" else
                               driver.cli_call("install", "--user", option, "fixture", extra["ref"]))
@@ -124,9 +148,7 @@ def _cli_interaction(driver: Driver, fixture: FixtureManifest, binary: Path,
                     driver.check(commit == extra["commit"],
                                  "CLI deploys the exact protected commit")
                 finally:
-                    terminate(service)
-                    driver.evidence.append({"observation": "cli-authenticator-wire", "mode": mode,
-                                            "data": log_path.read_text()})
+                    _record_authenticator(driver, service, log_path, mode, "cli-authenticator-wire")
             driver.cli_success("uninstall", "--user", "--noninteractive", extra["ref"])
             driver.cli_success("repair", "--user")
 
@@ -169,7 +191,7 @@ def protected_server(driver: Driver, directory: Path,
 def run(driver: Driver, repository: RepositoryServer, url: str,
          fixture: FixtureManifest, name: str) -> None:
     """Exercise isolated authentication decisions and observable deployment results."""
-    from run import DiagnosticFailure, PrerequisiteError, terminate
+    from run import PrerequisiteError
 
     del repository, url
     extra = fixture["extras"]["auth"]
@@ -221,18 +243,11 @@ def run(driver: Driver, repository: RepositoryServer, url: str,
                                                       candidate))
                 payload = deployment / "files/bin/blackbox-authenticator"
                 prepared = Path(fixture["directory"]) / extra["authenticator_binary"]
-                driver.check(payload.read_bytes() == prepared.read_bytes(),
-                             "installed service bytes must equal the independent prepared binary")
+                driver.check_file(payload, prepared.read_bytes(),
+                                  "installed service bytes must equal the prepared binary")
         return
     binary = driver.root / "fixture-auth-service"
-    flags = subprocess.check_output(
-        ["pkg-config", "--cflags", "--libs", "gio-2.0"], text=True)
-    build = driver.external_call([
-        "cc", "-Wall", "-Wextra", "-Werror", "-o", str(binary),
-        str(Path(__file__).with_name("fixture-auth-service.c")), *shlex.split(flags),
-    ], "setup")
-    if build.returncode != 0:
-        raise DiagnosticFailure(f"authenticator compile failed: {build.stderr}")
+    build_authenticator(driver, binary)
     if name == "auth-cli-interaction":
         _cli_interaction(driver, fixture, binary, directory)
         return
@@ -256,12 +271,7 @@ def run(driver: Driver, repository: RepositoryServer, url: str,
                 ], env=driver.env, stdout=log, stderr=subprocess.STDOUT,
                     start_new_session=True)
                 try:
-                    deadline = time.monotonic() + 5
-                    while "service-ready" not in log_path.read_text():
-                        driver.check(service.poll() is None, log_path.read_text())
-                        driver.check(time.monotonic() < deadline,
-                                     "authenticator startup timed out")
-                        time.sleep(0.02)
+                    _wait_authenticator(service, log_path)
                     before = len(requests)
                     result = driver.call("auth-run", current, extra["ref"],
                                          extra["commit"], parent)
@@ -308,19 +318,4 @@ def run(driver: Driver, repository: RepositoryServer, url: str,
                         driver.check(driver.success("list-refs", extra["ref"]) == "",
                                      "failed auth must leave installation empty")
                 finally:
-                    try:
-                        service.terminate()
-                        try:
-                            service.wait(timeout=5)
-                        except subprocess.TimeoutExpired:
-                            terminate(service)
-                    finally:
-                        try:
-                            terminate(service)
-                        finally:
-                            record: EvidenceRecord = {"observation": "authenticator-wire",
-                                                      "mode": current,
-                                                      "data": log_path.read_text()}
-                            if service.returncode is not None:
-                                record["exit_status"] = service.returncode
-                            driver.evidence.append(record)
+                    _record_authenticator(driver, service, log_path, current, "authenticator-wire")

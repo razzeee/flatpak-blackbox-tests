@@ -1,16 +1,61 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 """Exercise the CI namespace probe with real bubblewrap."""
 
+import importlib
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
+from unittest.mock import patch
 
 
 class CompatibilityProbeTests(unittest.TestCase):
+    def test_multiuser_preflight_requires_writer_access_to_commit_contents(self) -> None:
+        helper = importlib.import_module("ci.system_helper")
+        repository = Path("/fixtures/B")
+        ref = "app/org.example.App/x86_64/test"
+        commit = "a" * 64
+        prefix = ["runuser", "--user", helper.WRITER, "--"]
+
+        def verify_as_writer(argv: list[str]) -> subprocess.CompletedProcess[str]:
+            self.assertEqual(argv[:len(prefix)], prefix)
+            if "remote-add" in argv or "remote-info" in argv:
+                return subprocess.CompletedProcess(argv, 0, commit, "")
+            self.assertIn("checkout", argv)
+            raise RuntimeError("permission denied reading commit contents")
+
+        with (
+            patch.object(helper, "command", side_effect=verify_as_writer),
+            self.assertRaisesRegex(RuntimeError, "permission denied"),
+        ):
+            helper.verify_fixture_ref(repository, ref, commit, Path("/home/writer"))
+
+        def unreadable_summary(argv: list[str]) -> subprocess.CompletedProcess[str]:
+            self.assertEqual(argv[:len(prefix)], prefix)
+            if "remote-info" in argv:
+                raise RuntimeError("permission denied reading summary")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        with (
+            patch.object(helper, "command", side_effect=unreadable_summary),
+            self.assertRaisesRegex(RuntimeError, "reading summary"),
+        ):
+            helper.verify_fixture_ref(repository, ref, commit, Path("/home/writer"))
+
+    def test_multiuser_command_preserves_mismatch_with_non_text_diagnostics(self) -> None:
+        command = importlib.import_module("ci.system_helper").command
+
+        with redirect_stdout(StringIO()):
+            result = command([sys.executable, "-c", "import os; os.write(2, b'\\xff'); "
+                              "raise SystemExit(os.EX_DATAERR)"], success=False)
+        self.assertEqual(result.returncode, os.EX_DATAERR)
+        self.assertEqual(result.stderr, "\ufffd")
+
     def test_build_disables_docs_for_old_and_new_meson_options(self) -> None:
         if os.getuid() == 0:
             self.skipTest("CI helper requires an ordinary user")

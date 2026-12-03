@@ -2,11 +2,20 @@
 /* Independent implementation of the documented Authenticator D-Bus wire API. */
 #include <gio/gio.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sysexits.h>
 
 #define AUTH "org.freedesktop.Flatpak.Authenticator"
 #define REQUEST "org.freedesktop.Flatpak.AuthenticatorRequest"
 #define OBJECT "/org/freedesktop/Flatpak/Authenticator"
+
+#define CHECK_REQUEST(condition) G_STMT_START { \
+  if (!(condition)) { \
+    g_printerr ("Authenticator request mismatch: %s\n", #condition); \
+    exit (EX_DATAERR); \
+  } \
+} G_STMT_END
 
 static const char xml[] =
   "<node><interface name='" AUTH "'>"
@@ -37,6 +46,16 @@ typedef struct
   gboolean finished;
 } Service;
 
+static void
+check_fixture_error (const GError *error)
+{
+  if (error != NULL)
+    {
+      g_printerr ("Authenticator fixture error: %s\n", error->message);
+      exit (EX_SOFTWARE);
+    }
+}
+
 static GVariant *
 empty (void)
 {
@@ -47,9 +66,8 @@ static void
 emit (Service *s, const char *signal, GVariant *parameters)
 {
   g_autoptr(GError) error = NULL;
-  g_assert_true (g_dbus_connection_emit_signal (s->bus, s->sender, s->path,
-                                               REQUEST, signal, parameters, &error));
-  g_assert_no_error (error);
+  g_dbus_connection_emit_signal (s->bus, s->sender, s->path, REQUEST, signal, parameters, &error);
+  check_fixture_error (error);
   g_print ("signal %s\n", signal);
   fflush (stdout);
 }
@@ -58,7 +76,7 @@ static void
 finish (Service *s, guint status)
 {
   GVariantBuilder results;
-  g_assert_false (s->finished);
+  CHECK_REQUEST (!s->finished);
   s->finished = TRUE;
   g_variant_builder_init (&results, G_VARIANT_TYPE_VARDICT);
   if (status == 0)
@@ -78,15 +96,17 @@ incoming (GSocketService *server, GSocketConnection *connection, GObject *source
 {
   Service *s = data;
   g_autoptr(GDataInputStream) input = NULL;
+  g_autoptr(GError) error = NULL;
   g_autofree char *line = NULL;
   gboolean valid = FALSE;
   (void) server; (void) source;
   g_socket_set_timeout (g_socket_connection_get_socket (connection), 5);
   input = g_data_input_stream_new (g_io_stream_get_input_stream (G_IO_STREAM (connection)));
-  line = g_data_input_stream_read_line (input, NULL, NULL, NULL);
-  g_assert_cmpstr (line, ==, "GET /login HTTP/1.0\r");
+  line = g_data_input_stream_read_line (input, NULL, NULL, &error);
+  check_fixture_error (error);
+  CHECK_REQUEST (g_strcmp0 (line, "GET /login HTTP/1.0\r") == 0);
   g_clear_pointer (&line, g_free);
-  while ((line = g_data_input_stream_read_line (input, NULL, NULL, NULL)) != NULL)
+  while ((line = g_data_input_stream_read_line (input, NULL, NULL, &error)) != NULL)
     {
       if (strcmp (line, "Authorization: Bearer test-password\r") == 0)
         valid = TRUE;
@@ -94,6 +114,8 @@ incoming (GSocketService *server, GSocketConnection *connection, GObject *source
         break;
       g_clear_pointer (&line, g_free);
     }
+  check_fixture_error (error);
+  CHECK_REQUEST (line != NULL);
   g_print ("web-credentials %d\n", valid);
   emit (s, "WebflowDone", g_variant_new ("(@a{sv})", empty ()));
   finish (s, valid ? 0 : 2);
@@ -131,34 +153,35 @@ method (GDBusConnection *connection, const char *sender, const char *path,
       g_autoptr(GVariant) auth_options = NULL, refs = NULL, options = NULL, ref_options = NULL;
       g_autoptr(GError) error = NULL;
       g_autofree char *escaped = g_strdup (sender + 1);
-      g_assert_null (s->path);
+      CHECK_REQUEST (s->path == NULL);
       g_variant_get (parameters, "(&s@a{sv}&s&s@a(ssia{sv})@a{sv}&s)",
                      &handle, &auth_options, &remote, &url, &refs, &options, &parent);
-      g_assert_cmpstr (remote, ==, "fixture");
-      g_assert_cmpstr (url, ==, s->remote_url);
-      g_assert_cmpstr (parent, ==, s->parent);
-      g_assert_cmpuint (g_variant_n_children (refs), ==, 1);
+      CHECK_REQUEST (g_str_equal (remote, "fixture"));
+      CHECK_REQUEST (g_str_equal (url, s->remote_url));
+      CHECK_REQUEST (g_str_equal (parent, s->parent));
+      CHECK_REQUEST (g_variant_n_children (refs) == 1);
       g_variant_get_child (refs, 0, "(&s&si@a{sv})", &ref, &commit, &token_type, &ref_options);
-      g_assert_cmpstr (ref, ==, s->ref);
-      g_assert_cmpstr (commit, ==, s->commit);
-      g_assert_cmpint (token_type, ==, 2);
+      CHECK_REQUEST (g_str_equal (ref, s->ref));
+      CHECK_REQUEST (g_str_equal (commit, s->commit));
+      CHECK_REQUEST (token_type == 2);
       gboolean no_interaction = FALSE;
       g_variant_lookup (options, "no-interaction", "b", &no_interaction);
       g_print ("no-interaction %d\n", no_interaction);
       if (s->expected_option != NULL)
         {
           const char *value = NULL;
-          g_assert_true (g_variant_lookup (auth_options, "blackbox", "&s", &value));
-          g_assert_cmpstr (value, ==, s->expected_option);
+          CHECK_REQUEST (g_variant_lookup (auth_options, "blackbox", "&s", &value));
+          CHECK_REQUEST (g_str_equal (value, s->expected_option));
           g_print ("auth-option blackbox %s\n", value);
         }
       for (char *p = escaped; *p; p++)
         if (*p == '.') *p = '_';
       s->sender = g_strdup (sender);
       s->path = g_strdup_printf (OBJECT "/request/%s/%s", escaped, handle);
-      g_assert_cmpuint (g_dbus_connection_register_object (s->bus, s->path,
-                        s->info->interfaces[1], &vtable, s, NULL, &error), !=, 0);
-      g_assert_no_error (error);
+      CHECK_REQUEST (strchr (handle, '/') == NULL && g_variant_is_object_path (s->path));
+      g_dbus_connection_register_object (s->bus, s->path, s->info->interfaces[1],
+                                         &vtable, s, NULL, &error);
+      check_fixture_error (error);
       g_print ("request %s %s %s %s\n", ref, commit, parent, url);
       g_dbus_method_invocation_return_value (invocation, g_variant_new ("(o)", s->path));
       if (strcmp (s->mode, "options") == 0 || strcmp (s->mode, "cli-options") == 0)
@@ -173,7 +196,7 @@ method (GDBusConnection *connection, const char *sender, const char *path,
     }
   else
     {
-      g_assert_cmpstr (sender, ==, s->sender);
+      CHECK_REQUEST (g_strcmp0 (sender, s->sender) == 0);
       g_dbus_method_invocation_return_value (invocation, NULL);
       if (strcmp (name, "Close") == 0)
         {
@@ -185,7 +208,7 @@ method (GDBusConnection *connection, const char *sender, const char *path,
           const char *user, *password;
           g_autoptr(GVariant) options = NULL;
           gboolean valid;
-          g_assert_cmpstr (name, ==, "BasicAuthReply");
+          CHECK_REQUEST (g_str_equal (name, "BasicAuthReply"));
           g_variant_get (parameters, "(&s&s@a{sv})", &user, &password, &options);
           valid = strcmp (user, "blackbox") == 0 && strcmp (password, "test-password") == 0;
           g_print ("basic-credentials %d\n", valid);
@@ -201,25 +224,36 @@ main (int argc, char **argv)
   g_autoptr(GError) error = NULL;
   g_autoptr(GVariant) reply = NULL;
   g_autoptr(GMainLoop) loop = g_main_loop_new (NULL, FALSE);
-  g_assert_true (argc == 6 || argc == 7);
+  if (argc != 6 && argc != 7)
+    {
+      g_printerr ("Invalid authenticator fixture arguments\n");
+      return EX_SOFTWARE;
+    }
   s.mode = argv[1]; s.ref = argv[2]; s.commit = argv[3];
   s.parent = argv[4]; s.remote_url = argv[5];
   s.expected_option = argc == 7 ? argv[6] : NULL;
   s.info = g_dbus_node_info_new_for_xml (xml, &error);
-  g_assert_no_error (error);
+  check_fixture_error (error);
   s.bus = g_bus_get_sync (G_BUS_TYPE_SESSION, NULL, &error);
-  g_assert_no_error (error);
-  g_assert_cmpuint (g_dbus_connection_register_object (s.bus, OBJECT, s.info->interfaces[0],
-                    &vtable, &s, NULL, &error), !=, 0);
-  g_assert_no_error (error);
+  check_fixture_error (error);
+  g_dbus_connection_register_object (s.bus, OBJECT, s.info->interfaces[0],
+                                     &vtable, &s, NULL, &error);
+  check_fixture_error (error);
   reply = g_dbus_connection_call_sync (s.bus, "org.freedesktop.DBus", "/org/freedesktop/DBus",
                                       "org.freedesktop.DBus", "RequestName",
                                       g_variant_new ("(su)", "org.flatpak.BlackboxAuthenticator", 4u),
                                       G_VARIANT_TYPE ("(u)"), 0, 5000, NULL, &error);
-  g_assert_no_error (error);
+  check_fixture_error (error);
+  unsigned int ownership;
+  g_variant_get (reply, "(u)", &ownership);
+  if (ownership != 1) /* DBUS_REQUEST_NAME_REPLY_PRIMARY_OWNER */
+    {
+      g_printerr ("Could not acquire authenticator bus name: %u\n", ownership);
+      return EX_SOFTWARE;
+    }
   s.http = g_socket_service_new ();
   s.port = g_socket_listener_add_any_inet_port (G_SOCKET_LISTENER (s.http), NULL, &error);
-  g_assert_no_error (error);
+  check_fixture_error (error);
   g_signal_connect (s.http, "incoming", G_CALLBACK (incoming), &s);
   g_print ("service-ready\n");
   fflush (stdout);

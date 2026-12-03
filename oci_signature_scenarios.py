@@ -39,11 +39,6 @@ def run(driver: Driver, repository: RepositoryServer, url: str,
     runtime = f"runtime/{fixture['runtime']}/{fixture['arch']}/{fixture['branch']}"
     expected = {runtime: fixture["runtime_commit"]}
 
-    def setup(*args: str) -> str:
-        result = driver.external_call(list(args), "setup")
-        driver.check(result.returncode == 0, f"independent signature setup: {result.stderr}")
-        return result.stdout.strip()
-
     try:
         # Native runtime input keeps app trust failures independent of dependency
         # ordering. No target-generated image or signature is used as an oracle.
@@ -61,9 +56,10 @@ def run(driver: Driver, repository: RepositoryServer, url: str,
                                  f"{registry_url.removeprefix('oci+http://')}/application:latest"},
                 }, "optional": {}}))
                 signed = driver.root / f"{label}.sig"
-                setup("gpg", "--homedir", str(home), "--batch", "--pinentry-mode", "loopback",
-                      "--passphrase", "", "--local-user", key, "--output", str(signed),
-                      "--sign", str(payload))
+                driver.setup_command(
+                    "gpg", "--homedir", str(home), "--batch", "--pinentry-mode", "loopback",
+                    "--passphrase", "", "--local-user", key, "--output", str(signed),
+                    "--sign", str(payload))
                 return signed.read_bytes()
 
             trusted = sign(images["A"], fixture["build"]["key_id"], "trusted-A")
@@ -71,9 +67,10 @@ def run(driver: Driver, repository: RepositoryServer, url: str,
             selected_path = signature_path("selected", images["A"])
             registry.signatures[good_path] = trusted
             if mode == "untrusted":
-                setup("gpg", "--homedir", str(home), "--batch", "--pinentry-mode", "loopback",
-                      "--passphrase", "", "--quick-generate-key",
-                      "Untrusted OCI fixture <untrusted@example.invalid>", "rsa2048", "sign", "0")
+                driver.setup_command(
+                    "gpg", "--homedir", str(home), "--batch", "--pinentry-mode", "loopback",
+                    "--passphrase", "", "--quick-generate-key",
+                    "Untrusted OCI fixture <untrusted@example.invalid>", "rsa2048", "sign", "0")
                 registry.signatures[selected_path] = sign(
                     images["A"], "untrusted@example.invalid", "untrusted-A")
             elif mode == "tampered":
@@ -141,4 +138,4 @@ def run(driver: Driver, repository: RepositoryServer, url: str,
     finally:
         driver.evidence.append({"observation": "oci-signature-requests",
                                 "data": list(registry.requests)})
-        setup("gpgconf", "--homedir", str(home), "--kill", "gpg-agent")
+        driver.setup_command("gpgconf", "--homedir", str(home), "--kill", "gpg-agent")

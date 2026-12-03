@@ -1,7 +1,50 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "client-extension.h"
+#include <signal.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sysexits.h>
+
+static void
+check_fixture_error (GError *error)
+{
+  if (error != NULL)
+    {
+      g_printerr ("Authentication fixture failed: %s\n", error->message);
+      exit (EX_SOFTWARE);
+    }
+}
+
+static char *
+fixture_text (GBytes *bytes)
+{
+  size_t size;
+  const char *data = g_bytes_get_data (bytes, &size);
+  return size == 0 ? g_strdup ("") : g_utf8_make_valid (data, size);
+}
+
+static void
+check_transaction_result (gboolean result, gboolean expected, const GError *error)
+{
+  check_resource_error (error);
+  g_assert_cmpint (result, ==, expected);
+  if (expected)
+    g_assert_no_error (error);
+  else
+    g_assert_nonnull (error);
+}
+
+static void
+collect_authenticator (GSubprocess *service, char **output, char **diagnostic)
+{
+  g_autoptr(GError) error = NULL;
+  g_autoptr(GBytes) out = NULL, err = NULL;
+  g_subprocess_communicate (service, NULL, NULL, &out, &err, &error);
+  check_fixture_error (error);
+  *output = fixture_text (out);
+  *diagnostic = fixture_text (err);
+}
 
 int blackbox_auth_main (int argc, char **argv);
 
@@ -158,12 +201,15 @@ webflow (FlatpakTransaction *tx, const char *remote, const char *url,
       g_assert_no_error (error);
       connection = g_socket_client_connect_to_host (client, g_uri_get_host (uri),
                                                     g_uri_get_port (uri), NULL, &error);
+      check_resource_error (error);
       g_assert_no_error (error);
       request = g_strdup_printf ("GET %s HTTP/1.0\r\nAuthorization: Bearer %s\r\n\r\n",
                                  g_uri_get_path (uri),
                                  strcmp (a->mode, "web-wrong") == 0 ? "wrong" : "test-password");
-      g_assert_true (g_output_stream_write_all (g_io_stream_get_output_stream (G_IO_STREAM (connection)),
-                                               request, strlen (request), NULL, NULL, &error));
+      gboolean written = g_output_stream_write_all (g_io_stream_get_output_stream (G_IO_STREAM (connection)),
+                                                    request, strlen (request), NULL, NULL, &error);
+      check_resource_error (error);
+      g_assert_true (written);
       g_assert_no_error (error);
     }
   return TRUE;
@@ -220,18 +266,21 @@ install_authenticator (FlatpakTransaction *tx, const char *remote, const char *r
   g_assert_cmpuint (++a->install, ==, 1);
   installed = CALL_API (flatpak_installation_get_installed_ref, a->installation,
                        FLATPAK_REF_KIND_APP, parts[1], parts[2], parts[3], NULL, &error);
+  check_resource_error (error);
   g_assert_null (installed);
   g_assert_error (error, FLATPAK_ERROR, FLATPAK_ERROR_NOT_INSTALLED);
   g_clear_error (&error);
   install = CALL_API (flatpak_transaction_new_for_installation, a->installation, NULL, &error);
+  check_resource_error (error);
   g_assert_no_error (error);
   g_signal_connect (install, "ready", G_CALLBACK (accept_install), NULL);
-  g_assert_true (CALL_API (flatpak_transaction_add_install, install, remote, ref, NULL, &error));
-  g_assert_no_error (error);
-  g_assert_true (CALL_API (flatpak_transaction_run, install, NULL, &error));
-  g_assert_no_error (error);
+  gboolean added = CALL_API (flatpak_transaction_add_install, install, remote, ref, NULL, &error);
+  check_transaction_result (added, TRUE, error);
+  gboolean completed = CALL_API (flatpak_transaction_run, install, NULL, &error);
+  check_transaction_result (completed, TRUE, error);
   installed = CALL_API (flatpak_installation_get_installed_ref, a->installation,
                        FLATPAK_REF_KIND_APP, parts[1], parts[2], parts[3], NULL, &error);
+  check_resource_error (error);
   g_assert_no_error (error);
   g_assert_cmpstr (CALL_API (flatpak_ref_get_commit, FLATPAK_REF (installed)), ==,
                   a->candidate_commit);
@@ -243,9 +292,9 @@ install_authenticator (FlatpakTransaction *tx, const char *remote, const char *r
                                &error, a->cli, "run", "--user", "--die-with-parent",
                                a->candidate, "basic",
                                a->ref, a->commit, a->parent, a->remote_url, NULL);
-  g_assert_no_error (error);
+  check_fixture_error (error);
   bus = g_bus_get_sync (G_BUS_TYPE_SESSION, NULL, &error);
-  g_assert_no_error (error);
+  check_fixture_error (error);
   deadline = g_get_monotonic_time () + 10 * G_TIME_SPAN_SECOND;
   while (!owned && g_get_monotonic_time () < deadline)
     {
@@ -253,7 +302,7 @@ install_authenticator (FlatpakTransaction *tx, const char *remote, const char *r
           bus, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
           "NameHasOwner", g_variant_new ("(s)", "org.flatpak.BlackboxAuthenticator"),
           G_VARIANT_TYPE ("(b)"), G_DBUS_CALL_FLAGS_NONE, 1000, NULL, &error);
-      g_assert_no_error (error);
+      check_fixture_error (error);
       g_variant_get (reply, "(b)", &owned);
       if (g_subprocess_get_identifier (a->service) == NULL)
         break;
@@ -264,9 +313,22 @@ install_authenticator (FlatpakTransaction *tx, const char *remote, const char *r
     {
       g_autofree char *output = NULL;
       g_autofree char *diagnostic = NULL;
-      g_subprocess_force_exit (a->service);
-      g_subprocess_communicate_utf8 (a->service, NULL, NULL, &output, &diagnostic, NULL);
-      g_error ("installed authenticator failed to start: %s %s", output, diagnostic);
+      gboolean timed_out = g_subprocess_get_identifier (a->service) != NULL;
+      if (timed_out)
+        g_subprocess_force_exit (a->service);
+      collect_authenticator (a->service, &output, &diagnostic);
+      g_printerr ("installed authenticator failed to start: %s %s\n", output, diagnostic);
+      if (timed_out)
+        exit (EX_SOFTWARE);
+      if (g_subprocess_get_if_signaled (a->service))
+        {
+          int sig = g_subprocess_get_term_sig (a->service);
+          exit (sig == SIGHUP || sig == SIGINT || sig == SIGTERM || sig == SIGKILL ||
+                sig == SIGALRM || sig == SIGXCPU || sig == SIGXFSZ ? EX_SOFTWARE : EX_DATAERR);
+        }
+      if (g_subprocess_get_exit_status (a->service) == EX_SOFTWARE)
+        exit (EX_SOFTWARE);
+      exit (EX_DATAERR);
     }
 }
 
@@ -276,21 +338,24 @@ required_authenticator (const char *protected_ref, const char *candidate)
   g_autoptr(GError) error = NULL;
   g_autoptr(FlatpakInstallation) installation =
     CALL_API (flatpak_installation_new_user, NULL, &error);
+  check_resource_error (error);
   g_assert_no_error (error);
   g_autoptr(FlatpakTransaction) tx = CALL_API (
       flatpak_transaction_new_for_installation, installation, NULL, &error);
+  check_resource_error (error);
   g_assert_no_error (error);
   Auth a = { .ref = candidate, .transaction = tx, .thread = g_thread_self () };
   g_signal_connect (tx, "install-authenticator", G_CALLBACK (install_required), &a);
-  g_assert_true (CALL_API (flatpak_transaction_add_install,
-      tx, "fixture", protected_ref, NULL, &error));
-  g_assert_no_error (error);
-  g_assert_false (CALL_API (flatpak_transaction_run, tx, NULL, &error));
-  g_assert_nonnull (error);
+  gboolean added = CALL_API (flatpak_transaction_add_install,
+                             tx, "fixture", protected_ref, NULL, &error);
+  check_transaction_result (added, TRUE, error);
+  gboolean completed = CALL_API (flatpak_transaction_run, tx, NULL, &error);
+  check_transaction_result (completed, FALSE, error);
   g_assert_cmpuint (a.start, ==, 1);
   g_clear_error (&error);
   g_autoptr(GPtrArray) installed = CALL_API (
       flatpak_installation_list_installed_refs, installation, NULL, &error);
+  check_resource_error (error);
   g_assert_no_error (error);
   g_assert_cmpuint (installed->len, ==, 0);
   g_print ("auth-install-declined\n");
@@ -316,8 +381,10 @@ blackbox_auth_main (int argc, char **argv)
   g_assert_cmpint (argc, ==, installing ? 11 : 6);
   a.mode = argv[2]; a.ref = argv[3]; a.commit = argv[4]; a.thread = g_thread_self ();
   installation = CALL_API (flatpak_installation_new_user, NULL, &error);
+  check_resource_error (error);
   g_assert_no_error (error);
   tx = CALL_API (flatpak_transaction_new_for_installation, installation, NULL, &error);
+  check_resource_error (error);
   g_assert_no_error (error);
   a.transaction = tx;
   if (installing)
@@ -339,35 +406,48 @@ blackbox_auth_main (int argc, char **argv)
   g_signal_connect (tx, "basic-auth-start", G_CALLBACK (basic), &a);
   g_signal_connect (tx, "webflow-start", G_CALLBACK (webflow), &a);
   g_signal_connect (tx, "webflow-done", G_CALLBACK (web_done), &a);
-  g_assert_true (CALL_API (flatpak_transaction_add_install, tx, "fixture", a.ref, NULL, &error));
-  g_assert_no_error (error);
+  gboolean added = CALL_API (flatpak_transaction_add_install, tx, "fixture", a.ref, NULL, &error);
+  check_transaction_result (added, TRUE, error);
   result = CALL_API (flatpak_transaction_run, tx, NULL, &error);
+  gboolean no_reply = g_error_matches (error, G_DBUS_ERROR, G_DBUS_ERROR_NO_REPLY);
+  if (!no_reply)
+    check_resource_error (error);
+  if (installing && a.service != NULL)
+    {
+      g_autofree char *output = NULL;
+      g_autofree char *diagnostic = NULL;
+      gboolean exited = g_subprocess_get_identifier (a.service) == NULL;
+      if (!exited)
+        g_subprocess_force_exit (a.service);
+      collect_authenticator (a.service, &output, &diagnostic);
+      if (exited || !g_subprocess_get_if_signaled (a.service) ||
+          g_subprocess_get_term_sig (a.service) != SIGKILL)
+        {
+          g_printerr ("installed authenticator exited: %s %s\n", output, diagnostic);
+          exit (g_subprocess_get_if_exited (a.service) &&
+                g_subprocess_get_exit_status (a.service) == EX_DATAERR ? EX_DATAERR : EX_SOFTWARE);
+        }
+      if (no_reply)
+        check_resource_error (error);
+      g_assert_nonnull (strstr (output, "service-ready\n"));
+      g_assert_nonnull (strstr (output, "response 0\n"));
+      g_print ("%s", output);
+      g_clear_object (&a.service);
+    }
   success = strcmp (a.mode, "basic") == 0 || strcmp (a.mode, "web") == 0;
-  g_assert_cmpint (result, ==, success);
-  if (success)
-    g_assert_no_error (error);
-  else
-    g_assert_nonnull (error);
+  if (no_reply)
+    {
+      g_printerr ("No authenticator reply: %s\n", error->message);
+      exit (EX_PROTOCOL);
+    }
+  check_transaction_result (result, success, error);
   g_assert_cmpuint (a.pre, ==, 1);
   g_assert_cmpuint (a.start, ==, strcmp (a.mode, "pre-abort") != 0);
   g_assert_cmpuint (a.ready, ==, success);
   if (strcmp (a.mode, "web") == 0 || strcmp (a.mode, "web-wrong") == 0)
     g_assert_cmpuint (a.done, ==, 1);
   if (installing)
-    {
-      g_autofree char *output = NULL;
-      g_autofree char *diagnostic = NULL;
-      g_assert_cmpuint (a.install, ==, 1);
-      g_assert_nonnull (a.service);
-      g_subprocess_force_exit (a.service);
-      g_assert_true (g_subprocess_communicate_utf8 (a.service, NULL, NULL,
-                                                  &output, &diagnostic, &error));
-      g_assert_no_error (error);
-      g_assert_nonnull (strstr (output, "service-ready\n"));
-      g_assert_nonnull (strstr (output, "response 0\n"));
-      g_print ("%s", output);
-      g_clear_object (&a.service);
-    }
+    g_assert_cmpuint (a.install, ==, 1);
   g_print ("auth-result\t%d\n", result);
   return 0;
 }

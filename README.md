@@ -114,7 +114,7 @@ python3 coverage_report.py --report /tmp/blackbox-results/report.json
 
 CI tests upstream Flatpak `main`. Default-branch pushes and daily scheduled runs
 also test configured releases.
-Some classified non-security assertion failures remain visible without failing
+Compatibility assertion failures remain visible without failing
 the CI job. See [CI and the dashboard](docs/ci.md) for the failure policy,
 published results, and local dashboard development.
 

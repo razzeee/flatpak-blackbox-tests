@@ -36,7 +36,8 @@ def _background(driver: Driver, *args: str,
     driver.evidence.append(record)
     process = subprocess.Popen(record["argv"], env=driver.env, cwd=driver.root,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                               text=True, start_new_session=True, pass_fds=pass_fds)
+                               text=True, errors="replace", start_new_session=True,
+                               pass_fds=pass_fds)
     try:
         yield process
     finally:
@@ -47,8 +48,9 @@ def _background(driver: Driver, *args: str,
 
 
 @contextmanager
-def _external_service(driver: Driver, *argv: str) -> Generator[subprocess.Popen[str], None, None]:
-    from run import PrerequisiteError, terminate
+def _external_service(driver: Driver, *argv: str,
+                      request_checks: bool = False) -> Generator[subprocess.Popen[str], None, None]:
+    from run import PrerequisiteError, stop_fixture
 
     if not Path(argv[0]).is_file():
         raise PrerequisiteError(f"private service executable missing: {argv[0]}")
@@ -60,13 +62,7 @@ def _external_service(driver: Driver, *argv: str) -> Generator[subprocess.Popen[
     try:
         yield process
     finally:
-        process.terminate()
-        try:
-            stdout, stderr = process.communicate(timeout=5)
-        except subprocess.TimeoutExpired:
-            terminate(process)
-            stdout, stderr = process.communicate()
-        record.update({"stdout": stdout, "stderr": stderr, "exit_status": process.wait()})
+        stop_fixture(process, argv[0], request_checks=request_checks, record=record)
 
 
 def _equal(driver: Driver, actual: object, expected: object, reason: str) -> None:
@@ -97,9 +93,27 @@ class _CaseConfig(configparser.ConfigParser):
 
 
 def _config(text: str) -> configparser.ConfigParser:
+    from run import ContractFailure
+
     parser = _CaseConfig(interpolation=None)
-    parser.read_string(text)
+    try:
+        parser.read_string(text)
+    except configparser.Error as error:
+        raise ContractFailure(f"invalid target configuration: {error}") from error
     return parser
+
+
+def _exported_config(path: Path) -> configparser.ConfigParser:
+    from run import INVALID_TARGET_PATH, ContractFailure
+
+    try:
+        return _config(path.read_text())
+    except UnicodeDecodeError as error:
+        raise ContractFailure(f"invalid export {path}: {error}") from error
+    except OSError as error:
+        if error.errno not in INVALID_TARGET_PATH:
+            raise
+        raise ContractFailure(f"invalid export {path}: {error}") from error
 
 
 def _set(config: configparser.ConfigParser, group: str, key: str) -> set[str]:
@@ -127,7 +141,8 @@ def _environment(driver: Driver, app: str, name: str) -> None:
     elif name == "sandbox-override-env":
         _override(driver, app, "--env=BLACKBOX_META=override=value")
         config = _config(driver.cli_success("override", "--user", "--show", app))
-        _equal(driver, config["Environment"]["BLACKBOX_META"], "override=value", "stored env")
+        _equal(driver, config.get("Environment", "BLACKBOX_META", fallback=None),
+               "override=value", "stored env")
         for _ in range(2):
             _equal(driver, _probe(driver, app, "env", "BLACKBOX_META"), "override=value",
                    "override survives separate launches")
@@ -162,15 +177,15 @@ def _filesystem(driver: Driver, app: str, name: str, fixture: FixtureManifest) -
         _equal(driver, _probe(driver, app, "read", path, options=(grant + ":ro",)),
                "host-original", "read-only grant")
         _denied(driver, app, "write", path, "forbidden", options=(grant + ":ro",))
-        _equal(driver, marker.read_text(), "host-original", "host bytes unchanged")
+        driver.check_file(marker, b"host-original", "host bytes unchanged")
         _probe(driver, app, "write", path, "host-replaced", options=(grant + ":rw",))
-        _equal(driver, marker.read_text(), "host-replaced", "read-write host effect")
+        driver.check_file(marker, b"host-replaced", "read-write host effect")
         _denied(driver, app, "read", path)
     elif name == "sandbox-filesystem-create":
         created = directory / "created"
         _probe(driver, app, "write", str(created / "new"), "created",
                options=(f"--filesystem={created}:create",))
-        _equal(driver, (created / "new").read_text(), "created", "create host directory")
+        driver.check_file(created / "new", b"created", "create host directory")
     elif name == "sandbox-filesystem-reset":
         metadata_directory = driver.root / "metadata-files"
         metadata_directory.mkdir()
@@ -197,7 +212,7 @@ def _filesystem(driver: Driver, app: str, name: str, fixture: FixtureManifest) -
         _denied(driver, app, "write", path, "forbidden")
         _override(driver, app, grant + ":rw")
         _probe(driver, app, "write", path, "override-write")
-        _equal(driver, marker.read_text(), "override-write", "stored rw effect")
+        driver.check_file(marker, b"override-write", "stored rw effect")
         _override(driver, app, "--reset")
         _denied(driver, app, "read", path)
     elif name == "sandbox-cwd":
@@ -341,16 +356,21 @@ def _policy(driver: Driver, app: str, name: str) -> None:
         config = _config(driver.cli_success("override", "--user", "--show", app))
     else:
         config = _config(_probe(driver, app, "read", "/.flatpak-info", options=options))
-    _equal(driver, config["Session Bus Policy"]["org.blackbox.Own"], "own", "session own policy")
-    _equal(driver, config["Session Bus Policy"]["org.blackbox.Talk"], "talk", "session talk policy")
-    _equal(driver, config["System Bus Policy"]["org.blackbox.SystemOwn"], "own", "system own")
-    _equal(driver, config["System Bus Policy"]["org.blackbox.SystemTalk"], "talk", "system talk")
+    _equal(driver, config.get("Session Bus Policy", "org.blackbox.Own", fallback=None),
+           "own", "session own policy")
+    _equal(driver, config.get("Session Bus Policy", "org.blackbox.Talk", fallback=None),
+           "talk", "session talk policy")
+    _equal(driver, config.get("System Bus Policy", "org.blackbox.SystemOwn", fallback=None),
+           "own", "system own")
+    _equal(driver, config.get("System Bus Policy", "org.blackbox.SystemTalk", fallback=None),
+           "talk", "system talk")
     if name == "sandbox-override-policy":
         _override(driver, app, "--no-talk-name=org.blackbox.Talk",
                   "--system-no-talk-name=org.blackbox.SystemTalk")
         config = _config(driver.cli_success("override", "--user", "--show", app))
-        _equal(driver, config["Session Bus Policy"]["org.blackbox.Talk"], "none", "session deny")
-        _equal(driver, config["System Bus Policy"]["org.blackbox.SystemTalk"],
+        _equal(driver, config.get("Session Bus Policy", "org.blackbox.Talk", fallback=None),
+               "none", "session deny")
+        _equal(driver, config.get("System Bus Policy", "org.blackbox.SystemTalk", fallback=None),
                "none", "system deny")
 
 
@@ -398,7 +418,7 @@ def _extra_context(driver: Driver, app: str, name: str) -> None:
            {"cls:03:*", "vnd:4567", "vnd:2345"}, "USB hide queries")
     _equal(driver, _set(config, "Policy blackbox", "values"),
            {"keep", "new", "!old"} if stored else {"keep", "new"}, "generic policy")
-    _equal(driver, config["Accessibility Bus Policy"]["org.blackbox.Accessible"],
+    _equal(driver, config.get("Accessibility Bus Policy", "org.blackbox.Accessible", fallback=None),
            "own", "accessibility name policy")
 
 
@@ -429,16 +449,42 @@ def _conditional_context(driver: Driver, app: str, name: str) -> None:
                    {"devel", f"if:devel:{condition}"}, "feature conditional expression")
 
 
+def _wait_probe(driver: Driver, process: subprocess.Popen[str]) -> None:
+    from run import DiagnosticFailure, check_interrupted
+
+    assert process.stdout is not None
+    deadline = time.monotonic() + min(10, driver.timeout)
+    line = bytearray()
+    with selectors.DefaultSelector() as selector:
+        selector.register(process.stdout, selectors.EVENT_READ)
+        try:
+            while not line.endswith(b"\n"):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not selector.select(remaining):
+                    raise DiagnosticFailure("background probe readiness timed out")
+                byte = os.read(process.stdout.fileno(), 1)
+                if not byte:
+                    try:
+                        process.wait(timeout=max(0, deadline - time.monotonic()))
+                    except subprocess.TimeoutExpired as error:
+                        raise DiagnosticFailure("probe closed stdout without exiting") from error
+                    break
+                line.extend(byte)
+        finally:
+            ready = line.decode(errors="replace")
+            driver.evidence[-1]["stdout"] = ready
+    if (status := process.poll()) is not None:
+        check_interrupted(driver.evidence[-1]["argv"], status)
+    _equal(driver, ready, "ready\n", "background app has executed probe")
+
+
 def _process(driver: Driver, app: str, name: str) -> None:
+    from run import check_interrupted
+
     with _background(driver, "run", "--user", "--env=BLACKBOX_PROCESS=process-env",
                      app, "hold", "120") as process:
-        assert process.stdout is not None
-        with selectors.DefaultSelector() as selector:
-            selector.register(process.stdout, selectors.EVENT_READ)
-            driver.check(bool(selector.select(10)), "background probe must become ready")
-            ready = process.stdout.readline()
-        driver.evidence[-1]["stdout"] = ready
-        _equal(driver, ready, "ready\n", "background app has executed probe")
+        launch = driver.evidence[-1]["argv"]
+        _wait_probe(driver, process)
         deadline = time.monotonic() + 10
         instance = ""
         while time.monotonic() < deadline:
@@ -455,7 +501,9 @@ def _process(driver: Driver, app: str, name: str) -> None:
                     break
             if instance:
                 break
-            driver.check(process.poll() is None, "background app exited before appearing in ps")
+            if (status := process.poll()) is not None:
+                check_interrupted(launch, status)
+                driver.check(False, "background app exited before appearing in ps")
             time.sleep(0.05)
         driver.check(bool(instance), "running instance must appear in ps within ten seconds")
         if name == "sandbox-enter":
@@ -494,7 +542,7 @@ def _shm(driver: Driver, app: str) -> None:
 
 
 def _environment_descriptor(driver: Driver, app: str) -> None:
-    from run import DiagnosticFailure
+    from run import DiagnosticFailure, check_interrupted
 
     with tempfile.TemporaryFile(dir=driver.root) as data:
         fd = data.fileno()
@@ -510,6 +558,7 @@ def _environment_descriptor(driver: Driver, app: str) -> None:
                 stdout, stderr = process.communicate(timeout=driver.timeout)
             except subprocess.TimeoutExpired as error:
                 raise DiagnosticFailure("descriptor probe timed out") from error
+            check_interrupted(driver.evidence[-1]["argv"], process.returncode)
             _equal(driver, process.returncode, 0, f"descriptor launch status, stderr={stderr!r}")
             _equal(driver, stdout, expected, "descriptor contents reach probe")
 
@@ -519,15 +568,9 @@ def _instance_descriptor(driver: Driver, app: str) -> None:
         fd = data.fileno()
         with _background(driver, "run", "--user", f"--instance-id-fd={fd}", app, "hold", "120",
                          pass_fds=(fd,)) as process:
-            assert process.stdout is not None
-            with selectors.DefaultSelector() as selector:
-                selector.register(process.stdout, selectors.EVENT_READ)
-                driver.check(bool(selector.select(10)), "instance probe must become ready")
-                ready = process.stdout.readline()
-            driver.evidence[-1]["stdout"] = ready
-            _equal(driver, ready, "ready\n", "instance app has executed probe")
+            _wait_probe(driver, process)
             data.seek(0)
-            instance = data.read().decode().strip()
+            instance = data.read().decode(errors="replace").strip()
             driver.check(instance.isdecimal(), f"instance descriptor returned {instance!r}")
             rows = driver.cli_success("ps", "--columns=instance,application,pid")
             driver.check(f"{instance}\t{app}\t{process.pid}" in rows.splitlines(),
@@ -579,9 +622,9 @@ def _make_current(driver: Driver, fixture: FixtureManifest, app: str) -> None:
     for branch, version in reversed(branches):
         driver.cli_success("make-current", "--user", f"--arch={arch}", app, branch)
         _equal(driver, _probe(driver, app), version, "current branch selects runnable version")
-        desktop_config = _config(exported.read_text())
-        _equal(driver, desktop_config["Desktop Entry"]["Name"], f"Blackbox {version}",
-               "current branch selects public desktop export")
+        desktop_config = _exported_config(exported)
+        _equal(driver, desktop_config.get("Desktop Entry", "Name", fallback=None),
+               f"Blackbox {version}", "current branch selects public desktop export")
         other_branch = next(candidate for candidate, _ in branches if candidate != branch)
         unavailable_arch = "aarch64" if arch != "aarch64" else "x86_64"
         before_export = exported.read_bytes()
@@ -591,8 +634,8 @@ def _make_current(driver: Driver, fixture: FixtureManifest, app: str) -> None:
                      f"unavailable architecture must be refused: {result!r}")
         _equal(driver, _probe(driver, app), version,
                "failed architecture selection preserves branch")
-        _equal(driver, exported.read_bytes(), before_export,
-               "failed architecture selection preserves public export")
+        driver.check_file(exported, before_export,
+                          "failed architecture selection preserves public export")
 
 
 def _metadata_variant(driver: Driver, fixture: FixtureManifest,
@@ -613,7 +656,8 @@ def _metadata_variant(driver: Driver, fixture: FixtureManifest,
 
     ostree("checkout", "--user-mode", fixture["commits"]["A"], str(tree))
     metadata = tree / "metadata"
-    config = _config(metadata.read_text())
+    config = _CaseConfig(interpolation=None)
+    config.read_string(metadata.read_text())
     for group, entries in values.items():
         if not config.has_section(group):
             config.add_section(group)
@@ -633,15 +677,11 @@ def _metadata_variant(driver: Driver, fixture: FixtureManifest,
 
 
 def _mount_paths(driver: Driver, fixture: FixtureManifest, app: str) -> None:
-    from run import execute
-
     repo = Path(fixture["directory"]) / "A"
     for mount, commit in (("app", fixture["commits"]["A"]), ("usr", fixture["runtime_commit"])):
         tree = driver.root / f"replacement-{mount}"
-        result = execute(["ostree", f"--repo={repo}", "checkout", "--user-mode",
-                          "--force-copy", "--disable-cache", commit, str(tree)],
-                         driver.env, driver.root, driver.evidence, driver.timeout)
-        driver.check(result.returncode == 0, f"reference replacement checkout: {result.stderr}")
+        driver.setup_command("ostree", f"--repo={repo}", "checkout", "--user-mode",
+                             "--force-copy", "--disable-cache", commit, str(tree))
         (tree / "files/blackbox-replacement").write_text(f"replacement-{mount}")
         options: tuple[str, ...] = (f"--{mount}-path={tree / 'files'}",)
         path = f"/{mount}/blackbox-replacement"
@@ -688,7 +728,7 @@ def _metadata_cases(driver: Driver, fixture: FixtureManifest, app: str, name: st
 
 
 def _bus(driver: Driver, app: str, name: str) -> None:
-    from run import PrerequisiteError, execute, terminate
+    from run import DiagnosticFailure, PrerequisiteError, execute, stop_fixture
 
     for binary in ("/usr/bin/dbus-send", "/usr/bin/dbus-test-tool"):
         if not Path(binary).is_file():
@@ -728,8 +768,8 @@ def _bus(driver: Driver, app: str, name: str) -> None:
                              driver.evidence, driver.timeout)
             if result.returncode == 0:
                 break
-            driver.check(service.poll() is None and time.monotonic() < deadline,
-                         f"private bus echo service failed to become ready: {result.stderr}")
+            if service.poll() is not None or time.monotonic() >= deadline:
+                raise DiagnosticFailure(f"private bus echo fixture did not start: {result.stderr}")
             time.sleep(0.05)
 
         def denied(*options: str) -> None:
@@ -765,13 +805,11 @@ def _bus(driver: Driver, app: str, name: str) -> None:
             _override(driver, app, f"--nosocket={bus}-bus")
             denied()
     finally:
-        terminate(service)
-        stdout, stderr = service.communicate()
-        record.update({"stdout": stdout, "stderr": stderr, "exit_status": service.wait()})
+        stop_fixture(service, "private bus echo", record=record)
 
 
 def _file_forwarding(driver: Driver, app: str) -> None:
-    from run import PrerequisiteError, execute
+    from run import DiagnosticFailure, PrerequisiteError, execute
 
     if not os.access("/dev/fuse", os.R_OK | os.W_OK):
         raise PrerequisiteError("private document portal needs accessible /dev/fuse")
@@ -798,8 +836,8 @@ def _file_forwarding(driver: Driver, app: str) -> None:
                         if portal.poll() is not None or time.monotonic() >= deadline:
                             raise PrerequisiteError("private document portal failed to start")
                         time.sleep(0.05)
-                    driver.check(str(mount) in result.stdout,
-                                 "private portal must mount in isolated runtime directory")
+                    if str(mount) not in result.stdout:
+                        raise DiagnosticFailure("private portal mounted outside isolated runtime")
                     if iteration == 0:
                         forwarded = _probe(driver, app, "args", "@@", str(marker), "@@",
                                            options=("--file-forwarding",))
@@ -812,14 +850,16 @@ def _file_forwarding(driver: Driver, app: str) -> None:
                                "host-document", "forwarded document is readable")
                         _probe(driver, app, "write", "@@", str(marker), "@@", "document-written",
                                options=("--file-forwarding",))
-                        _equal(driver, marker.read_text(), "document-written",
-                               "forwarded document is writable")
-                        listed = portal_call("List", app)
-                        driver.check(listed.returncode == 0 and document_id in listed.stdout,
+                        driver.check_file(marker, b"document-written",
+                                          "forwarded document is writable")
+                    listed = portal_call("List", app)
+                    if listed.returncode:
+                        raise DiagnosticFailure(f"portal listing failed: {listed.stderr}")
+                    if iteration == 0:
+                        driver.check(document_id in listed.stdout,
                                      "public document listing identifies forwarded grant")
                     else:
-                        listed = portal_call("List", app)
-                        driver.check(listed.returncode == 0 and document_id not in listed.stdout,
+                        driver.check(document_id not in listed.stdout,
                                      "forwarded document export must not survive portal restart")
             finally:
                 # The mountpoint was obtained from the public portal API. Unmount

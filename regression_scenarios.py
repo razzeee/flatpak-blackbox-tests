@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from fixture_manifest import FixtureManifest
-from sandbox_scenarios import _config
+from sandbox_scenarios import _exported_config
 
 if TYPE_CHECKING:
     from run import Driver, RepositoryServer
@@ -145,8 +145,9 @@ def _repair_pins(driver: Driver, fixture: FixtureManifest, app: str, runtime: st
         driver.query(control, control_commit)
         if options:
             location = Path(driver.cli_success("info", "--user", "--show-location", app))
-            driver.check((location / "files/bin/blackbox-probe").read_bytes() == expected
-                         and driver.success("run", command, app) == "A",
+            driver.check_file(location / "files/bin/blackbox-probe", expected,
+                              "reinstall-all restores the deleted executable")
+            driver.check(driver.success("run", command, app) == "A",
                          "reinstall-all really redeploys A without changing pin policy")
     driver.cli_success("uninstall", "--user", "--noninteractive", app)
     driver.cli_success("uninstall", "--user", "--noninteractive", "--unused")
@@ -156,7 +157,12 @@ def _repair_pins(driver: Driver, fixture: FixtureManifest, app: str, runtime: st
 def _wrapped(driver: Driver, command: str, app: str) -> None:
     import shlex
 
-    words = shlex.split(command)
+    from run import ContractFailure
+
+    try:
+        words = shlex.split(command)
+    except ValueError as error:
+        raise ContractFailure(f"invalid exported command: {command}") from error
     driver.check(len(words) > 2 and Path(words[0]).name == Path(driver.cli).name
                  and words[1] == "run" and app in words,
                  f"exported command must launch the application through Flatpak: {command}")
@@ -184,27 +190,31 @@ def _export_filter(driver: Driver, fixture: FixtureManifest, app: str) -> None:
     driver.cli_success("install", "--user", "--noninteractive", "--reinstall", "exports", app)
     driver.query(app, commit)
     exports = Path(driver.env["XDG_DATA_HOME"]) / "flatpak/exports/share"
-    config = _config((exports / f"applications/{identity}.desktop").read_text())
-    driver.check(set(config.sections()) == {"Desktop Entry", "Desktop Action Inspect"},
-                 "desktop exports discard unknown groups but retain valid actions")
-    main = config["Desktop Entry"]
-    driver.check(main["Name"] == "Safe name" and main["Name[de]"] == "Sicherer Name"
-                 and main["Icon"] == identity and main["Actions"] == "Inspect;",
-                 "safe and localized desktop fields must survive sanitization")
-    for key in ("TryExec", "X-Blackbox-Unsafe", "X-GNOME-AutoRestart"):
-        driver.check(key not in main, f"unsafe desktop key {key} must not be exported")
-    _wrapped(driver, main["Exec"], identity)
-    action = config["Desktop Action Inspect"]
-    driver.check(action["Name"] == "Inspect" and "X-Blackbox-Unsafe" not in action,
-                 "actions retain safe fields, not arbitrary extensions")
-    _wrapped(driver, action["Exec"], identity)
-    config = _config((exports / f"dbus-1/services/{identity}.service").read_text())
+    _check_exported_desktop(driver, exports / f"applications/{identity}.desktop", identity)
+    config = _exported_config(exports / f"dbus-1/services/{identity}.service")
     driver.check(config.sections() == ["D-BUS Service"], "unknown service groups are removed")
     entry = config["D-BUS Service"]
     driver.check(set(entry) == {"Name", "Exec"} and entry["Name"] == identity,
                  "service exports retain only safe name and rewritten execution")
     _wrapped(driver, entry["Exec"], identity)
     driver.check(driver.success("run", app) == "A", "sanitization preserves a runnable app")
+
+
+def _check_exported_desktop(driver: Driver, path: Path, identity: str) -> None:
+    config = _exported_config(path)
+    driver.check(set(config.sections()) == {"Desktop Entry", "Desktop Action Inspect"},
+                 "desktop exports discard unknown groups but retain valid actions")
+    main = config["Desktop Entry"]
+    driver.check(main.get("Name") == "Safe name" and main.get("Name[de]") == "Sicherer Name"
+                 and main.get("Icon") == identity and main.get("Actions") == "Inspect;",
+                 "safe and localized desktop fields must survive sanitization")
+    for key in ("TryExec", "X-Blackbox-Unsafe", "X-GNOME-AutoRestart"):
+        driver.check(key not in main, f"unsafe desktop key {key} must not be exported")
+    _wrapped(driver, main.get("Exec", ""), identity)
+    action = config["Desktop Action Inspect"]
+    driver.check(action.get("Name") == "Inspect" and "X-Blackbox-Unsafe" not in action,
+                 "actions retain safe fields, not arbitrary extensions")
+    _wrapped(driver, action.get("Exec", ""), identity)
 
 
 def _snapshot(directory: Path) -> dict[str, tuple[str, bytes | str]]:
@@ -282,6 +292,9 @@ def run(driver: Driver, repository: RepositoryServer, url: str,
         _deployment_traversal(driver, fixture, app, runtime,
                               name.removeprefix("sandbox-deployment-"))
     elif name == "sandbox-process-group":
+        from run import DiagnosticFailure
+        from signal_supervisor import MISMATCH
+
         for operation in ("kill", "killpg"):
             command = [driver.cli, "run", "--user", app, "signal-group", operation]
             result = driver.external_call([
@@ -289,6 +302,8 @@ def run(driver: Driver, repository: RepositoryServer, url: str,
                 str(driver.timeout), *command,
             ], "cli")
             driver.evidence[-1]["cli_argv"] = command
+            if result.returncode not in (0, MISMATCH):
+                raise DiagnosticFailure(f"signal supervisor failed: {result.stderr}")
             driver.check(result.returncode == 0,
                          f"process-group isolation failed: {result.stderr}")
             driver.check(result.stdout == f"{operation} isolated\n",

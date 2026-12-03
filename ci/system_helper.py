@@ -27,9 +27,14 @@ RULES = Path("/etc/polkit-1/rules.d/00-flatpak-blackbox.rules")
 BUS_NAME = "org.freedesktop.Flatpak.SystemHelper"
 
 
+class CaseMismatch(Exception):
+    """A completed target observation disagreed with the expected result."""
+
+
 def command(argv: list[str], *, success: bool = True,
             timeout: float = 90) -> subprocess.CompletedProcess[str]:
-    result = subprocess.run(argv, text=True, capture_output=True, timeout=timeout, check=False)
+    result = subprocess.run(argv, encoding="utf-8", errors="replace", capture_output=True,
+                            timeout=timeout, check=False)
     print(json.dumps({"argv": argv, "exit_status": result.returncode,
                       "stdout": result.stdout, "stderr": result.stderr}), flush=True)
     if success and result.returncode:
@@ -215,6 +220,21 @@ def stop(root: Path) -> None:
     shutil.rmtree(state)
 
 
+def verify_fixture_ref(repository: Path, ref: str, commit: str, home: Path) -> None:
+    writer = ["runuser", "--user", WRITER, "--"]
+    reference = [*writer, "env", f"HOME={home}", f"FLATPAK_USER_DIR={home / 'verify-remotes'}",
+                 "/usr/bin/flatpak"]
+    command([*reference, "remote-add", "--user", "--if-not-exists", "--no-gpg-verify",
+             repository.name, repository.as_uri()])
+    resolved = command([*reference, "remote-info", "--user", "--show-commit", repository.name, ref])
+    if resolved.stdout.strip() != commit:
+        raise RuntimeError(f"fixture ref {ref} does not identify its prepared commit")
+    checkout = home / f"verify-{commit}"
+    command([*writer, "ostree", f"--repo={repository}", "checkout", "--user-mode", "--force-copy",
+             "--disable-cache", commit, str(checkout)])
+    shutil.rmtree(checkout)
+
+
 def run_case(root: Path, client: Path, fixtures: Path, scenario: str, agent: Path,
              preload: str | None) -> None:
     state = root / "system-helper-state"
@@ -232,6 +252,9 @@ def run_case(root: Path, client: Path, fixtures: Path, scenario: str, agent: Pat
     runtime = f"runtime/{fixture['runtime']}/{fixture['arch']}/{fixture['branch']}"
     a, b = fixture["commits"]["A"], fixture["commits"]["B"]
     runtime_commit = fixture["runtime_commit"]
+    inputs = [("A", app, a), ("A", runtime, runtime_commit)]
+    if scenario == "multiuser-update":
+        inputs.extend([("B", app, b), ("B", runtime, runtime_commit)])
     origin_a, origin_b = (fixtures / "A").as_uri(), (fixtures / "B").as_uri()
     with (state / "case.lock").open("w") as lock, tempfile.TemporaryDirectory(
             prefix="bb-system-case-") as temporary:
@@ -251,6 +274,8 @@ def run_case(root: Path, client: Path, fixtures: Path, scenario: str, agent: Pat
             home.mkdir(mode=0o700)
             os.chown(home, account.pw_uid, account.pw_gid)
             homes[user] = home
+        for version, ref, commit in inputs:
+            verify_fixture_ref(fixtures / version, ref, commit, homes[WRITER])
         shutil.rmtree(INSTALLATION)
         INSTALLATION.mkdir(mode=0o755)
         os.umask(0o022)
@@ -281,6 +306,8 @@ def run_case(root: Path, client: Path, fixtures: Path, scenario: str, agent: Pat
             # The complete command, output and exit status also remain in JSON above.
             sys.stderr.write(result.stderr)
             sys.stderr.flush()
+            if result.returncode == os.EX_DATAERR:
+                raise CaseMismatch(f"{user} {op} reported a target mismatch: {result.stderr}")
             if result.returncode or not result.stdout.endswith(f"PASS multiuser {op}\n"):
                 raise RuntimeError(f"{user} {op} did not complete its public assertions")
             return result.stdout
@@ -304,7 +331,7 @@ def run_case(root: Path, client: Path, fixtures: Path, scenario: str, agent: Pat
                 invoke(WRITER, "remote-remove")
                 for user in (WRITER, READER):
                     if invoke(user, "remote-snapshot") != "PASS multiuser remote-snapshot\n":
-                        raise RuntimeError("removed remote remains visible to another user")
+                        raise CaseMismatch("removed remote remains visible to another user")
                 expect("-", "-")
             else:
                 invoke(WRITER, "install", app)
@@ -333,7 +360,7 @@ def run_case(root: Path, client: Path, fixtures: Path, scenario: str, agent: Pat
                 elif scenario != "multiuser-install":
                     raise ValueError(f"unknown provisioned system case: {scenario}")
             if remote_snapshots() != controls:
-                raise RuntimeError("named system operations changed default or per-user remotes")
+                raise CaseMismatch("named system operations changed default or per-user remotes")
             print(f"PASS {scenario}", flush=True)
         finally:
             shutil.rmtree(INSTALLATION)
@@ -362,8 +389,12 @@ def main() -> None:
     if args.phase == "case":
         if any(value is None for value in (args.client, args.fixtures, args.scenario, args.agent)):
             parser.error("case requires --client, --fixtures, --scenario and --agent")
-        run_case(root, args.client.resolve(), args.fixtures.resolve(), args.scenario, args.agent,
-                 args.client_preload)
+        try:
+            run_case(root, args.client.resolve(), args.fixtures.resolve(), args.scenario,
+                     args.agent, args.client_preload)
+        except CaseMismatch as error:
+            print(error, file=sys.stderr)
+            sys.exit(os.EX_DATAERR)
     else:
         {"start": start, "probe": probe, "stop": stop}[args.phase](root)
 
