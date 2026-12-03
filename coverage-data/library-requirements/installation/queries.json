@@ -196,7 +196,7 @@
       "interface": "library",
       "profile": "any",
       "category": "installed-query",
-      "description": "Update enumeration includes an app missing its runtime or a should-download related ref, and includes every installed app needing an update of the same shared runtime or extension.",
+      "description": "Update enumeration includes every app missing a required runtime or a should-download related ref. When only an installed shared runtime or extension needs an update, enumeration includes just that dependency.",
       "sources": [
         {
           "path": "common/flatpak-installation.c",
