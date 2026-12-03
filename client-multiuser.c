@@ -4,7 +4,37 @@
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sysexits.h>
 #include <unistd.h>
+
+/* runuser forwards this status to the provisioned-case runner. */
+#define CHECK_TARGET(condition) G_STMT_START { \
+  if (!(condition)) { \
+    g_printerr ("Target mismatch at %s:%d: %s\n", __FILE__, __LINE__, #condition); \
+    exit (EX_DATAERR); \
+  } \
+} G_STMT_END
+
+static void
+check_target_error (const GError *error)
+{
+  check_resource_error (error);
+  if (error != NULL)
+    {
+      g_printerr ("Unexpected library error: %s\n", error->message);
+      exit (EX_DATAERR);
+    }
+}
+
+static void
+check_target_string (const char *actual, const char *expected)
+{
+  if (g_strcmp0 (actual, expected) != 0)
+    {
+      g_printerr ("Expected '%s', got '%s'\n", expected, actual != NULL ? actual : "(null)");
+      exit (EX_DATAERR);
+    }
+}
 
 static FlatpakInstallation *
 installation (const char *scope)
@@ -17,12 +47,12 @@ installation (const char *scope)
     result = CALL_API (flatpak_installation_new_system, NULL, &error);
   else
     result = CALL_API (flatpak_installation_new_system_with_id, scope, NULL, &error);
-  g_assert_no_error (error);
-  g_assert_nonnull (result);
-  g_assert_cmpint (CALL_API (flatpak_installation_get_is_user, result), ==,
-                  strcmp (scope, "user") == 0);
+  check_target_error (error);
+  CHECK_TARGET (result != NULL);
+  CHECK_TARGET (CALL_API (flatpak_installation_get_is_user, result) ==
+                (strcmp (scope, "user") == 0));
   if (strcmp (scope, "blackbox-ci") == 0)
-    g_assert_cmpstr (CALL_API (flatpak_installation_get_id, result), ==, scope);
+    check_target_string (CALL_API (flatpak_installation_get_id, result), scope);
   return result;
 }
 
@@ -31,7 +61,8 @@ assert_ref (FlatpakInstallation *inst, const char *ref, const char *commit)
 {
   GError *error = NULL;
   g_autoptr(FlatpakRef) parsed = CALL_API (flatpak_ref_parse, ref, &error);
-  g_assert_no_error (error);
+  check_target_error (error);
+  CHECK_TARGET (parsed != NULL);
   g_autoptr(FlatpakInstalledRef) installed = CALL_API (
     flatpak_installation_get_installed_ref, inst,
     CALL_API (flatpak_ref_get_kind, parsed), CALL_API (flatpak_ref_get_name, parsed),
@@ -39,15 +70,16 @@ assert_ref (FlatpakInstallation *inst, const char *ref, const char *commit)
     NULL, &error);
   if (strcmp (commit, "-") == 0)
     {
-      g_assert_null (installed);
-      g_assert_error (error, FLATPAK_ERROR, FLATPAK_ERROR_NOT_INSTALLED);
+      check_resource_error (error);
+      CHECK_TARGET (installed == NULL);
+      CHECK_TARGET (g_error_matches (error, FLATPAK_ERROR, FLATPAK_ERROR_NOT_INSTALLED));
       g_clear_error (&error);
     }
   else
     {
-      g_assert_no_error (error);
-      g_assert_nonnull (installed);
-      g_assert_cmpstr (CALL_API (flatpak_ref_get_commit, FLATPAK_REF (installed)), ==, commit);
+      check_target_error (error);
+      CHECK_TARGET (installed != NULL);
+      check_target_string (CALL_API (flatpak_ref_get_commit, FLATPAK_REF (installed)), commit);
     }
 }
 
@@ -70,8 +102,8 @@ add_operation (FlatpakTransaction *tx, const char *op, const char *ref)
     added = CALL_API (flatpak_transaction_add_update, tx, ref, NULL, NULL, &error);
   else
     added = CALL_API (flatpak_transaction_add_uninstall, tx, ref, &error);
-  g_assert_no_error (error);
-  g_assert_true (added);
+  check_target_error (error);
+  CHECK_TARGET (added);
   g_signal_connect (tx, "ready", G_CALLBACK (ready), NULL);
 }
 
@@ -92,11 +124,12 @@ start_agent (const char *agent, GDataInputStream **output)
   return process;
 }
 
-static void
+static gboolean
 stop_agent (GSubprocess *process, GDataInputStream *output, gboolean silent)
 {
   GError *error = NULL;
   guint requests = 0;
+  gboolean wrong_action = FALSE;
   g_subprocess_send_signal (process, SIGTERM);
   for (;;)
     {
@@ -104,17 +137,18 @@ stop_agent (GSubprocess *process, GDataInputStream *output, gboolean silent)
       g_assert_no_error (error);
       if (line == NULL)
         break;
-      g_assert_true (g_str_has_prefix (line, "REQUEST org.freedesktop.Flatpak."));
+      g_assert_true (g_str_has_prefix (line, "REQUEST "));
+      if (!g_str_has_prefix (line, "REQUEST org.freedesktop.Flatpak."))
+        wrong_action = TRUE;
       g_print ("polkit-%s\n", line);
       requests++;
     }
   g_assert_true (g_subprocess_wait (process, NULL, &error));
   g_assert_no_error (error);
+  g_assert_true (g_subprocess_get_if_signaled (process) &&
+                 g_subprocess_get_term_sig (process) == SIGTERM);
   g_print ("polkit-request-count %u no-interaction=%d\n", requests, silent);
-  if (silent)
-    g_assert_cmpuint (requests, ==, 0);
-  else
-    g_assert_cmpuint (requests, >, 0);
+  return !wrong_action && (silent ? requests == 0 : requests > 0);
 }
 
 static gboolean
@@ -124,7 +158,12 @@ permission_denied (const GError *error)
     g_error_matches (error, FLATPAK_ERROR, FLATPAK_ERROR_PERMISSION_DENIED);
 }
 
-typedef struct { const char *ref; gboolean seen; } AuthorizationFailure;
+typedef struct {
+  const char *ref;
+  gboolean seen;
+  gboolean mismatch;
+  GError *resource_error;
+} AuthorizationFailure;
 
 static gboolean
 authorization_error (FlatpakTransaction *tx, FlatpakTransactionOperation *operation,
@@ -133,10 +172,17 @@ authorization_error (FlatpakTransaction *tx, FlatpakTransactionOperation *operat
 {
   (void) tx; (void) details;
   TRACE_SIGNAL (FlatpakTransaction, "operation-error");
-  g_assert_cmpstr (CALL_API (flatpak_transaction_operation_get_ref, operation), ==, failure->ref);
-  g_assert_true (permission_denied (error));
+  if (operation == NULL ||
+      g_strcmp0 (CALL_API (flatpak_transaction_operation_get_ref, operation), failure->ref) != 0 ||
+      !permission_denied (error))
+    failure->mismatch = TRUE;
   failure->seen = TRUE;
-  g_print ("authorization-operation-error %s %d\n", g_quark_to_string (error->domain), error->code);
+  if (error != NULL)
+    {
+      if (failure->resource_error == NULL && is_resource_error (error))
+        failure->resource_error = g_error_copy (error);
+      g_print ("authorization-operation-error %s %d\n", g_quark_to_string (error->domain), error->code);
+    }
   return FALSE;
 }
 
@@ -157,7 +203,8 @@ blackbox_multiuser_main (int argc, char **argv)
   if (strcmp (op, "remote-snapshot") == 0)
     {
       g_autoptr(GPtrArray) remotes = CALL_API (flatpak_installation_list_remotes, inst, NULL, &error);
-      g_assert_no_error (error);
+      check_target_error (error);
+      CHECK_TARGET (remotes != NULL);
       for (guint i = 0; i < remotes->len; i++)
         {
           FlatpakRemote *remote = g_ptr_array_index (remotes, i);
@@ -171,32 +218,35 @@ blackbox_multiuser_main (int argc, char **argv)
       g_autoptr(FlatpakRemote) remote = CALL_API (flatpak_remote_new, "fixture");
       CALL_API (flatpak_remote_set_url, remote, argv[5]);
       CALL_API (flatpak_remote_set_gpg_verify, remote, FALSE);
-      g_assert_true (CALL_API (flatpak_installation_add_remote, inst, remote, FALSE, NULL, &error));
-      g_assert_no_error (error);
+      gboolean added = CALL_API (flatpak_installation_add_remote, inst, remote, FALSE, NULL, &error);
+      check_target_error (error);
+      CHECK_TARGET (added);
     }
   else if (strcmp (op, "remote-modify") == 0 || strcmp (op, "remote-query") == 0)
     {
       g_assert_cmpint (argc, ==, 6);
       g_autoptr(FlatpakRemote) remote = CALL_API (
         flatpak_installation_get_remote_by_name, inst, "fixture", NULL, &error);
-      g_assert_no_error (error);
-      g_assert_nonnull (remote);
+      check_target_error (error);
+      CHECK_TARGET (remote != NULL);
       if (strcmp (op, "remote-modify") == 0)
         {
           CALL_API (flatpak_remote_set_url, remote, argv[5]);
-          g_assert_true (CALL_API (flatpak_installation_modify_remote, inst, remote, NULL, &error));
-          g_assert_no_error (error);
+          gboolean modified = CALL_API (flatpak_installation_modify_remote, inst, remote, NULL, &error);
+          check_target_error (error);
+          CHECK_TARGET (modified);
         }
       else
         {
           g_autofree char *url = CALL_API (flatpak_remote_get_url, remote);
-          g_assert_cmpstr (url, ==, argv[5]);
+          check_target_string (url, argv[5]);
         }
     }
   else if (strcmp (op, "remote-remove") == 0)
     {
-      g_assert_true (CALL_API (flatpak_installation_remove_remote, inst, "fixture", NULL, &error));
-      g_assert_no_error (error);
+      gboolean removed = CALL_API (flatpak_installation_remove_remote, inst, "fixture", NULL, &error);
+      check_target_error (error);
+      CHECK_TARGET (removed);
     }
   else if (strcmp (op, "expect") == 0)
     {
@@ -204,20 +254,27 @@ blackbox_multiuser_main (int argc, char **argv)
       assert_ref (inst, argv[5], argv[6]);
       assert_ref (inst, argv[7], argv[8]);
       g_autoptr(GPtrArray) refs = CALL_API (flatpak_installation_list_installed_refs, inst, NULL, &error);
-      g_assert_no_error (error);
-      g_assert_cmpuint (refs->len, ==, (strcmp (argv[6], "-") != 0) + (strcmp (argv[8], "-") != 0));
+      check_target_error (error);
+      CHECK_TARGET (refs != NULL);
+      size_t expected_refs = (strcmp (argv[6], "-") != 0) + (strcmp (argv[8], "-") != 0);
+      CHECK_TARGET (refs->len == expected_refs);
     }
   else if (strcmp (op, "config-set") == 0 || strcmp (op, "config-check") == 0)
     {
       g_assert_cmpint (argc, ==, 6);
       if (strcmp (op, "config-set") == 0)
-        g_assert_true (CALL_API (flatpak_installation_set_config_sync, inst, "languages", argv[5], NULL, &error));
+        {
+          gboolean changed = CALL_API (flatpak_installation_set_config_sync, inst, "languages",
+                                       argv[5], NULL, &error);
+          check_target_error (error);
+          CHECK_TARGET (changed);
+        }
       else
         {
           g_autofree char *value = CALL_API (flatpak_installation_get_config, inst, "languages", NULL, &error);
-          g_assert_cmpstr (value, ==, argv[5]);
+          check_target_error (error);
+          check_target_string (value, argv[5]);
         }
-      g_assert_no_error (error);
     }
   else if (g_str_has_prefix (op, "auth-"))
     {
@@ -225,19 +282,20 @@ blackbox_multiuser_main (int argc, char **argv)
       gboolean inherited = strcmp (argv[5], "true") == 0;
       gboolean silent = inherited;
       CALL_API (flatpak_installation_set_no_interaction, inst, inherited);
-      g_assert_cmpint (CALL_API (flatpak_installation_get_no_interaction, inst), ==, inherited);
+      CHECK_TARGET (CALL_API (flatpak_installation_get_no_interaction, inst) == inherited);
       g_autoptr(FlatpakTransaction) tx = NULL;
-      AuthorizationFailure failure = { argv[7], FALSE };
+      AuthorizationFailure failure = { .ref = argv[7] };
       if (strcmp (op, "auth-transaction") == 0)
         {
           tx = CALL_API (flatpak_transaction_new_for_installation, inst, NULL, &error);
-          g_assert_no_error (error);
-          g_assert_cmpint (CALL_API (flatpak_transaction_get_no_interaction, tx), ==, inherited);
+          check_target_error (error);
+          CHECK_TARGET (tx != NULL);
+          CHECK_TARGET (CALL_API (flatpak_transaction_get_no_interaction, tx) == inherited);
           if (strcmp (argv[6], "inherit") != 0)
             {
               silent = strcmp (argv[6], "true") == 0;
               CALL_API (flatpak_transaction_set_no_interaction, tx, silent);
-              g_assert_cmpint (CALL_API (flatpak_transaction_get_no_interaction, tx), ==, silent);
+              CHECK_TARGET (CALL_API (flatpak_transaction_get_no_interaction, tx) == silent);
             }
           add_operation (tx, "uninstall", argv[7]);
           g_signal_connect (tx, "operation-error", G_CALLBACK (authorization_error), &failure);
@@ -246,11 +304,14 @@ blackbox_multiuser_main (int argc, char **argv)
       g_autoptr(GSubprocess) agent = start_agent (argv[8], &output);
       gboolean result = tx != NULL ? CALL_API (flatpak_transaction_run, tx, NULL, &error) :
         CALL_API (flatpak_installation_set_config_sync, inst, "languages", "fr", NULL, &error);
-      stop_agent (agent, output, silent);
-      g_assert_false (result);
-      g_assert_nonnull (error);
+      gboolean requests_match = stop_agent (agent, output, silent);
+      check_resource_error (failure.resource_error);
+      check_resource_error (error);
+      CHECK_TARGET (requests_match);
+      CHECK_TARGET (!failure.mismatch);
+      CHECK_TARGET (!result && error != NULL);
       g_printerr ("expected authorization failure: %s\n", error->message);
-      g_assert_true (permission_denied (error) ||
+      CHECK_TARGET (permission_denied (error) ||
                      (failure.seen && g_error_matches (error, FLATPAK_ERROR, FLATPAK_ERROR_ABORTED)));
       g_clear_error (&error);
     }
@@ -258,14 +319,15 @@ blackbox_multiuser_main (int argc, char **argv)
     {
       g_assert_cmpint (argc, ==, 6);
       g_autoptr(FlatpakTransaction) tx = CALL_API (flatpak_transaction_new_for_installation, inst, NULL, &error);
-      g_assert_no_error (error);
+      check_target_error (error);
+      CHECK_TARGET (tx != NULL);
       CALL_API (flatpak_transaction_set_no_interaction, tx, TRUE);
       add_operation (tx, op, argv[5]);
       gboolean result = CALL_API (flatpak_transaction_run, tx, NULL, &error);
       if (error != NULL)
         g_printerr ("system transaction: %s\n", error->message);
-      g_assert_no_error (error);
-      g_assert_true (result);
+      check_target_error (error);
+      CHECK_TARGET (result);
     }
   else
     g_assert_not_reached ();

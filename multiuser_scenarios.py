@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 
 def run(driver: Driver, repository: RepositoryServer, url: str,
         fixture: FixtureManifest, name: str) -> None:
-    from run import PrerequisiteError
+    from run import DiagnosticFailure, PrerequisiteError
 
     root = driver.env.get("BLACKBOX_SYSTEM_TEST_ROOT")
     if not root:
@@ -56,6 +56,6 @@ def run(driver: Driver, repository: RepositoryServer, url: str,
     result = driver.external_call(argv, "library")
     if result.returncode == 77:
         raise PrerequisiteError(result.stderr)
-    driver.check(result.returncode == 0, f"provisioned library case failed: {result.stderr}")
-    driver.check(result.stdout.splitlines()[-1] == f"PASS {name}",
-                 "all cross-user assertions completed")
+    driver.check(result.returncode != os.EX_DATAERR, f"provisioned case mismatch: {result.stderr}")
+    if result.returncode or result.stdout.splitlines()[-1:] != [f"PASS {name}"]:
+        raise DiagnosticFailure(f"provisioned library case did not complete: {result.stderr}")

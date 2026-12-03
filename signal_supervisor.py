@@ -6,6 +6,10 @@ import signal
 import subprocess
 import sys
 
+from run import check_interrupted
+
+MISMATCH = os.EX_DATAERR
+
 
 def main() -> None:
     # Driver.external_call starts a new session; refuse unsafe standalone use.
@@ -25,12 +29,14 @@ def main() -> None:
         raise RuntimeError("host signal handler control failed")
     received.clear()
     operation = argv[-1]
-    result = subprocess.run(argv, text=True, capture_output=True,
+    result = subprocess.run(argv, capture_output=True,
                             timeout=max(1, float(timeout) - 5), check=False)
-    if result.returncode or result.stdout != f"{operation} delivered\n" or received:
-        raise RuntimeError(f"{operation}: status={result.returncode}, "
-                           f"stdout={result.stdout!r}, stderr={result.stderr!r}, "
-                           f"host-signals={received}")
+    check_interrupted(argv, result.returncode)
+    if result.returncode or result.stdout != f"{operation} delivered\n".encode("ascii") or received:
+        print(f"{operation}: status={result.returncode}, "
+              f"stdout={result.stdout!r}, stderr={result.stderr!r}, "
+              f"host-signals={received}", file=sys.stderr)
+        sys.exit(MISMATCH)
     print(f"{operation} isolated", flush=True)
 
 

@@ -3,13 +3,11 @@
 
 from __future__ import annotations
 
-import shlex
-import subprocess
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from auth_scenarios import protected_server
+from auth_scenarios import build_authenticator, protected_server
 from fixture_manifest import FixtureManifest
 from install_option_scenarios import _state
 from sandbox_scenarios import _external_service
@@ -20,7 +18,7 @@ if TYPE_CHECKING:
 
 def run(driver: Driver, repository: RepositoryServer, url: str,
         fixture: FixtureManifest, name: str) -> None:
-    from run import PrerequisiteError
+    from run import DiagnosticFailure, PrerequisiteError
 
     del repository, url
     extra = fixture.get("extras", {}).get("auth")
@@ -80,16 +78,9 @@ def run(driver: Driver, repository: RepositoryServer, url: str,
                   "--authenticator-option=blackbox=obsolete",
                   "--authenticator-option=blackbox=selected=value")
         binary = driver.root / "option-authenticator"
-        compiler_flags = shlex.split(subprocess.check_output(
-            ["pkg-config", "--cflags", "--libs", "gio-2.0"], text=True))
-        compiled = driver.external_call([
-            "cc", "-Wall", "-Wextra", "-Werror", "-O2",
-            str(Path(__file__).with_name("fixture-auth-service.c")), "-o", str(binary),
-            *compiler_flags,
-        ], "setup")
-        driver.check(compiled.returncode == 0, f"authenticator compile failed: {compiled.stderr}")
+        build_authenticator(driver, binary, "-O2")
         with _external_service(driver, str(binary), "options", extra["ref"], extra["commit"], "",
-                               source, "selected=value") as service:
+                               source, "selected=value", request_checks=True) as service:
             record = driver.evidence[-1]
             deadline = time.monotonic() + 10
             while True:
@@ -100,8 +91,8 @@ def run(driver: Driver, repository: RepositoryServer, url: str,
                 ], "setup")
                 if owner.returncode == 0 and owner.stdout.strip() == "(true,)":
                     break
-                driver.check(service.poll() is None and time.monotonic() < deadline,
-                             "independent authenticator must acquire its private bus name")
+                if service.poll() is not None or time.monotonic() >= deadline:
+                    raise DiagnosticFailure("authenticator fixture did not acquire its bus name")
                 time.sleep(0.02)
             before = len(requests)
             driver.cli_success("install", "--user", "--noninteractive", "fixture", extra["ref"])

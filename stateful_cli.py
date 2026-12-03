@@ -3,20 +3,26 @@
 
 import argparse
 import json
+import os
 import shutil
+import stat
 import sys
 import unittest
 from collections import Counter
 from collections.abc import Generator
 from configparser import ConfigParser
+from configparser import Error as ConfigError
 from contextlib import contextmanager
 from functools import cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import TracebackType
+from typing import TYPE_CHECKING
 
 from hypothesis import settings
 from hypothesis import strategies as st
 from hypothesis.database import DirectoryBasedExampleDatabase
+from hypothesis.internal.compat import ExceptionGroup
 from hypothesis.stateful import (
     RuleBasedStateMachine,
     initialize,
@@ -27,8 +33,22 @@ from hypothesis.stateful import (
 )
 
 from fixture_manifest import FixtureManifest, load_fixture
-from run import DiagnosticFailure, PrerequisiteError, environment, execute, session_bus
+from run import (
+    INVALID_TARGET_PATH,
+    DiagnosticFailure,
+    PrerequisiteError,
+    environment,
+    execute,
+    session_bus,
+)
 from target_config import REFERENCE_BUILD_ENV, TargetConfig, load_target, parse_environment
+
+if TYPE_CHECKING:
+    from unittest.runner import _TextTestStream
+
+    TextResult = unittest.TextTestResult[_TextTestStream]
+else:
+    TextResult = unittest.TextTestResult
 
 TARGET = TargetConfig("reference", "/usr/bin/flatpak", (), {}, {})
 ADAPTER = Path(__file__).with_name("flatpak-adapter.py").resolve()
@@ -41,6 +61,10 @@ class FixtureSetupError(BaseException):
     """Abort generation without shrinking an infrastructure error; unittest reports an error."""
 
 
+class TargetMismatch(AssertionError):
+    """A completed observation disagrees with the stateful model."""
+
+
 @contextmanager
 def fixture_setup() -> Generator[None, None, None]:
     try:
@@ -50,10 +74,12 @@ def fixture_setup() -> Generator[None, None, None]:
 
 
 @cache
-def command_failure(operation: tuple[str, ...]) -> type[AssertionError]:
+def command_failure(operation: tuple[str, ...], *,
+                    interrupted: bool = False) -> type[AssertionError]:
     # Hypothesis keys on exception type and raise site. Keep CLI modes distinct,
     # but let generated values, ref names and temporary paths shrink together.
-    return type("Failed_" + "_".join(operation), (AssertionError,), {})
+    base = AssertionError if interrupted else TargetMismatch
+    return type("Failed_" + "_".join(operation), (base,), {})
 
 
 @contextmanager
@@ -85,10 +111,13 @@ class IsolatedMachine(RuleBasedStateMachine):
         try:
             result = execute(list(argv), self.env, self.root, [], timeout=15)
         except DiagnosticFailure as error:
-            raise command_failure(operation)(str(error)) from error
+            raise command_failure(operation, interrupted=True)(str(error)) from error
         except (PrerequisiteError, OSError) as error:
             raise FixtureSetupError(f"cannot execute {argv[0]}: {error}") from error
         if result.returncode:
+            space = os.statvfs(self.root)
+            if space.f_bavail == 0 or (space.f_files and space.f_favail == 0):
+                raise FixtureSetupError(f"installation filesystem exhausted: {result.stderr}")
             raise command_failure(operation)(f"{argv} exited {result.returncode}: {result.stderr}")
         return result.stdout
 
@@ -149,7 +178,8 @@ class Remotes(IsolatedMachine):
         listing = self.command(TARGET.cli, "remotes", "--user", "--columns=name,url")
         rows = listing.rstrip("\n").splitlines()
         expected = sorted(f"{name}\t{url}" for name, url in self.expected.items())
-        assert sorted(rows) == expected, (rows, expected)
+        if sorted(rows) != expected:
+            raise TargetMismatch((rows, expected))
         counts["listing checks"] += 1
 
 
@@ -207,15 +237,22 @@ class Policy(IsolatedMachine):
     @invariant()
     def policy_matches(self) -> None:
         for key, value in self.config.items():
-            assert self.cli("config", "--get", key) == value
+            actual = self.cli("config", "--get", key)
+            if actual != value:
+                raise TargetMismatch((key, actual, value))
         for command, patterns in self.patterns.items():
             listed = [row.strip() for row in self.cli(command).splitlines()]
-            assert sorted(listed) == sorted(patterns), (command, listed, patterns)
+            if sorted(listed) != sorted(patterns):
+                raise TargetMismatch((command, listed, patterns))
         for app, env in self.overrides.items():
             parser = OverrideParser(interpolation=None)
-            parser.read_string(self.cli("override", "--show", app))
+            try:
+                parser.read_string(self.cli("override", "--show", app))
+            except ConfigError as error:
+                raise TargetMismatch(f"invalid override for {app}: {error}") from error
             values = dict(parser.items("Environment")) if parser.has_section("Environment") else {}
-            assert values == env, (app, values, env)
+            if values != env:
+                raise TargetMismatch((app, values, env))
         counts["policy checks"] += 1
 
 
@@ -288,21 +325,34 @@ class Lifecycle(IsolatedMachine):
 
     @invariant()
     def refs_match(self) -> None:
-        assert self.cli("mask") == (self.app if self.masked else "")
-        assert self.cli("pin") == (self.runtime if self.pinned else "")
+        masked = self.cli("mask")
+        if masked != (self.app if self.masked else ""):
+            raise TargetMismatch(("mask", masked, self.masked))
+        pinned = self.cli("pin")
+        if pinned != (self.runtime if self.pinned else ""):
+            raise TargetMismatch(("pin", pinned, self.pinned))
         expected = []
         if self.installed is not None:
             expected.append(self.app)
-            assert self.cli("info", "--show-commit", self.app) == (
-                self.fixture["commits"][self.installed])
+            commit = self.cli("info", "--show-commit", self.app)
+            expected_commit = self.fixture["commits"][self.installed]
+            if commit != expected_commit:
+                raise TargetMismatch((self.app, commit, expected_commit))
         if self.has_runtime:
             expected.append(self.runtime)
-            assert self.cli("info", "--show-commit", self.runtime) == self.fixture["runtime_commit"]
+            commit = self.cli("info", "--show-commit", self.runtime)
+            expected_commit = self.fixture["runtime_commit"]
+            if commit != expected_commit:
+                raise TargetMismatch((self.runtime, commit, expected_commit))
         # The ref column omits the app/ or runtime/ prefix.
-        assert sorted(self.cli("list", "--all", "--columns=ref").splitlines()) == sorted(
-            ref.split("/", 1)[1] for ref in expected)
-        assert self.cli("remote-info", "--show-commit", "origin", self.app) == (
-            self.fixture["commits"][self.published])
+        refs = sorted(self.cli("list", "--all", "--columns=ref").splitlines())
+        expected_refs = sorted(ref.split("/", 1)[1] for ref in expected)
+        if refs != expected_refs:
+            raise TargetMismatch((refs, expected_refs))
+        commit = self.cli("remote-info", "--show-commit", "origin", self.app)
+        expected_commit = self.fixture["commits"][self.published]
+        if commit != expected_commit:
+            raise TargetMismatch(("origin", commit, expected_commit))
         counts["lifecycle checks"] += 1
 
 
@@ -407,26 +457,48 @@ class Publication(IsolatedMachine):
     @invariant()
     def publication_matches(self) -> None:
         if self.created:
-            assert (self.tree / "files").is_dir()
             parser = ConfigParser(interpolation=None)
-            parser.read(self.tree / "metadata")
-            app = parser["Application"]
-            assert app["name"] == self.name
-            assert app["runtime"] == (
-                f"{self.fixture['runtime']}/{self.fixture['arch']}/{self.fixture['branch']}")
+            try:
+                if not stat.S_ISDIR((self.tree / "files").stat().st_mode):
+                    raise TargetMismatch(f"not a directory: {self.tree / 'files'}")
+                data = (self.tree / "metadata").read_text()
+                parser.read_string(data)
+            except (UnicodeDecodeError, ConfigError) as error:
+                raise TargetMismatch(f"invalid application metadata: {error}") from error
+            except OSError as error:
+                if error.errno not in INVALID_TARGET_PATH:
+                    raise
+                raise TargetMismatch(f"invalid application tree: {error}") from error
+            name = parser.get("Application", "name", fallback=None)
+            if name != self.name:
+                raise TargetMismatch(("name", name, self.name))
+            runtime = f"{self.fixture['runtime']}/{self.fixture['arch']}/{self.fixture['branch']}"
+            actual_runtime = parser.get("Application", "runtime", fallback=None)
+            if actual_runtime != runtime:
+                raise TargetMismatch(("runtime", actual_runtime, runtime))
             if self.entrypoint is not None:
-                assert app["command"] == self.entrypoint
+                command = parser.get("Application", "command", fallback=None)
+                if command != self.entrypoint:
+                    raise TargetMismatch(("command", command, self.entrypoint))
         for repo, refs in ((self.repo, {self.ref(b) for b in self.visible}),
                            (self.mirror, set(self.imported))):
             listing = self.cli("remote-ls", "--app", "--all", "--columns=ref", repo.name)
-            assert set(listing.splitlines()) == refs, (repo.name, listing, refs)
+            if set(listing.splitlines()) != refs:
+                raise TargetMismatch((repo.name, listing, refs))
             for ref in refs:
                 metadata = self.command(TARGET.cli, "repo", f"--metadata={ref}", str(repo))
                 parser = ConfigParser(interpolation=None)
-                parser.read_string(metadata)
-                assert parser["Application"]["command"] == self.entrypoint
+                try:
+                    parser.read_string(metadata)
+                except ConfigError as error:
+                    raise TargetMismatch(f"invalid repo metadata for {ref}: {error}") from error
+                command = parser.get("Application", "command", fallback=None)
+                if command != self.entrypoint:
+                    raise TargetMismatch((repo.name, ref, command, self.entrypoint))
         for ref, commit in self.imported.items():
-            assert self.cli("remote-info", "--show-commit", "mirror", ref) == commit
+            actual = self.cli("remote-info", "--show-commit", "mirror", ref)
+            if actual != commit:
+                raise TargetMismatch((ref, actual, commit))
         counts["publication checks"] += 1
 
 
@@ -500,9 +572,48 @@ class TestLifecycle(FixtureCase):
                 action()
                 machine.refs_match()
 
+def target_mismatches_only(error: BaseException | None) -> bool:
+    if type(error) is ExceptionGroup:
+        children: tuple[BaseException, ...] = getattr(error, "exceptions", ())
+        return bool(children) and all(target_mismatches_only(child) for child in children)
+    return isinstance(error, TargetMismatch)
+
+
+ExcInfo = tuple[type[BaseException], BaseException, TracebackType] | tuple[None, None, None]
+
+
+class CampaignResult(TextResult):
+    def addError(self, test: unittest.TestCase, err: ExcInfo) -> None:
+        if target_mismatches_only(err[1]):
+            super().addFailure(test, err)
+        else:
+            super().addError(test, err)
+
+    addFailure = addError
+
+    def addSubTest(self, test: unittest.TestCase, subtest: unittest.TestCase,
+                   err: ExcInfo | None) -> None:
+        if err is not None:
+            self.addError(subtest, err)
+        else:
+            super().addSubTest(test, subtest, err)
+
+
+class CampaignRunner(unittest.TextTestRunner):
+    resultclass = CampaignResult
+
+
+def campaign_complete(result: unittest.TestResult) -> bool:
+    return bool(result.testsRun and not (
+        result.shouldStop or result.errors or result.skipped or result.expectedFailures
+        or result.unexpectedSuccesses
+    ))
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--target", type=Path)
+    parser.add_argument("--allow-expected-failures", action="store_true")
     args, unittest_args = parser.parse_known_args()
     if args.target:
         reference = load_target(args.target)
@@ -515,6 +626,13 @@ if __name__ == "__main__":
         }, {})
     print(f"Stateful target: {TARGET.name} ({TARGET.cli})", flush=True)
     try:
+        if args.allow_expected_failures:
+            result = unittest.main(argv=[sys.argv[0], *unittest_args], testRunner=CampaignRunner,
+                                   exit=False).result
+            if (result.failures or result.errors) and (output := os.environ.get("GITHUB_OUTPUT")):
+                with Path(output).open("a") as stream:
+                    stream.write("save_examples=true\n")
+            sys.exit(0 if campaign_complete(result) else 1)
         unittest.main(argv=[sys.argv[0], *unittest_args])
     finally:
         print(dict(counts))

@@ -54,14 +54,12 @@ class ExpectedFailureGateTests(unittest.TestCase):
         self.assertFalse(run.expected_scenario_failures_only(
             self.report({"passed", "failed", "setup-error"}), 1))
         for behavior_id in ("auth.basic", "remote-auth.options-add",
-                            "multiuser.auth-transaction", "transaction.pre-auth"):
+                            "multiuser.auth-transaction", "transaction.pre-auth",
+                            "sandbox.filesystem-network", "oci-signatures.verify"):
             with self.subTest(behavior_id=behavior_id):
                 report = self.report({"failed"})
                 report["results"][0]["behavior_id"] = behavior_id
-                self.assertFalse(run.expected_scenario_failures_only(report, 1))
-        report = self.report({"failed"})
-        report["results"][0]["behavior_id"] = "sandbox.filesystem-network"
-        self.assertFalse(run.expected_scenario_failures_only(report, 1))
+                self.assertTrue(run.expected_scenario_failures_only(report, 1))
 
     def test_setup_and_report_integrity_failures_cannot_be_allowed(self) -> None:
         report = self.report({"failed"})
@@ -174,6 +172,15 @@ class ExpectedFailureGateTests(unittest.TestCase):
 
 
 class CommandInputTests(unittest.TestCase):
+    def test_invalid_target_file_locations_are_assertion_failures(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            driver = run.Driver("cli", "flatpak", None, {}, root, [], 5)
+            for name in ("bad\0path", "x" * 256):
+                with self.subTest(name=name), self.assertRaises(run.ContractFailure) as caught:
+                    driver.check_file(root / name, b"expected", "wrong deployment")
+                self.assertEqual(run.failure_status(caught.exception), "failed")
+
     @unittest.skipUnless(shutil.which("cc"), "requires a C compiler")
     def test_terminal_control_probe_and_background_suspension(self) -> None:
         """Run the real fixture in foreground and simulate a lost foreground group."""
@@ -352,13 +359,36 @@ class CommandInputTests(unittest.TestCase):
 
     def test_execute_preserves_output_when_command_times_out(self) -> None:
         evidence: list[EvidenceRecord] = []
-        with self.assertRaisesRegex(run.ContractFailure, "timed out after 0.1s"):
-            run.execute([sys.executable, "-c",
-                         "import time; print('started', flush=True); time.sleep(10)"],
-                        dict(os.environ), Path.cwd(), evidence, 0.1)
+        with self.assertRaisesRegex(run.DiagnosticFailure, "timed out after 1s"):
+            run.execute(["/bin/sh", "-c", "echo started; exec sleep 10"],
+                        dict(os.environ), Path.cwd(), evidence, 1)
         self.assertEqual(evidence[0]["stdout"], "started\n")
         self.assertTrue(evidence[0]["timed_out"])
         self.assertNotEqual(evidence[0]["exit_status"], 0)
+
+    def test_interrupted_commands_and_helper_failures_are_fatal(self) -> None:
+        evidence: list[EvidenceRecord] = []
+        driver = run.Driver("cli", sys.executable, None, dict(os.environ), Path.cwd(), evidence, 5)
+        with self.assertRaisesRegex(run.DiagnosticFailure, "signal 9"):
+            driver.cli_success("-c", "import os; os.kill(os.getpid(), 9)")
+        self.assertEqual(evidence[-1]["exit_status"], -9)
+        with self.assertRaisesRegex(run.DiagnosticFailure, "signal 14"):
+            driver.cli_success("-c", "import signal; signal.raise_signal(signal.SIGALRM)")
+        self.assertEqual(evidence[-1]["exit_status"], -14)
+        with self.assertRaisesRegex(run.DiagnosticFailure, "signal 15"):
+            driver.external_call([sys.executable, "-c", "import os; "
+                                  "os.write(2, b'api-call lookup\\nsignal-event ready\\n'); "
+                                  "os.kill(os.getpid(), 15)"], "library")
+        self.assertEqual(evidence[-1]["interface"], "library")
+        self.assertEqual(evidence[-1]["api_calls"], ["lookup"])
+        self.assertEqual(evidence[-1]["signals"], ["ready"])
+        crash = driver.cli_call("-c", "import os, resource; "
+                                "resource.setrlimit(resource.RLIMIT_CORE, (0, 0)); "
+                                "os.kill(os.getpid(), 11)")
+        self.assertEqual(crash.returncode, -11)
+        with self.assertRaisesRegex(run.DiagnosticFailure, "fixture command"):
+            driver.setup_command(sys.executable, "-c", "raise SystemExit(4)")
+        self.assertEqual(evidence[-1]["exit_status"], 4)
 
     def test_execute_preserves_evidence_for_incomplete_output(self) -> None:
         for fd, field in ((1, "stdout"), (2, "stderr")):

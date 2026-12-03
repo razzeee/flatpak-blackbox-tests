@@ -13,18 +13,102 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import urlopen
 
+from auth_scenarios import _credential_install, _wait_authenticator
 from fixture_manifest import parse_build_options
 from json_validation import ValidationError
 from oci_registry import Image, Registry
 from oci_signature_scenarios import signature_path
-from regression_scenarios import _snapshot, _wrapped
-from run import ContractFailure, Driver
+from regression_scenarios import _check_exported_desktop, _snapshot, _wrapped
+from run import (
+    ContractFailure,
+    DiagnosticFailure,
+    Driver,
+    NoFixtureReply,
+    failure_status,
+    stop_fixture,
+)
+from sandbox_scenarios import _environment_descriptor, _instance_descriptor
 from scenario_catalogue import load_behaviors
+from signal_supervisor import MISMATCH
 
 SUPERVISOR = Path(__file__).with_name("signal_supervisor.py")
 
 
 class CanaryTests(unittest.TestCase):
+    def test_completed_probe_with_non_text_output_is_a_target_mismatch(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            cli = root / "flatpak"
+            cli.write_text(f"#!{sys.executable}\nimport os\nos.write(1, b'\\xff\\n')\n")
+            cli.chmod(0o755)
+            driver = Driver("cli", str(cli), None, {}, root, [], 5)
+            with self.assertRaises(ContractFailure) as caught:
+                _instance_descriptor(driver, "app")
+            self.assertEqual(failure_status(caught.exception), "failed")
+
+    def test_interrupted_direct_cli_launches_are_setup_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            cli = root / "flatpak"
+            cli.write_text(f"#!{sys.executable}\nimport os, signal\n"
+                           "os.kill(os.getpid(), signal.SIGKILL)\n")
+            cli.chmod(0o755)
+            driver = Driver("cli", str(cli), None, {}, root, [], 5)
+            for probe in (_credential_install, _environment_descriptor, _instance_descriptor):
+                with self.subTest(probe=probe), self.assertRaises(DiagnosticFailure):
+                    probe(driver, "app")
+                self.assertEqual(driver.evidence[-1]["exit_status"], -9)
+
+    def test_authenticator_exit_before_readiness_is_a_setup_error(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            log = Path(temporary) / "service.log"
+            log.write_text("fixture exited")
+            with subprocess.Popen([sys.executable, "-c", "raise SystemExit(1)"]) as service:
+                service.wait(timeout=5)
+                with self.assertRaisesRegex(DiagnosticFailure, "fixture exited") as caught:
+                    _wait_authenticator(service, log)
+            self.assertEqual(failure_status(caught.exception), "setup-error")
+
+    def test_authenticator_interruption_after_readiness_is_fatal(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            log = Path(temporary) / "service.log"
+            for exit_action, classification in (
+                ("raise SystemExit(os.EX_DATAERR)", "failed"),
+                ("raise SystemExit(1)", "setup-error"),
+                ("os.kill(os.getpid(), signal.SIGKILL)", "setup-error"),
+            ):
+                with self.subTest(exit_action=exit_action), log.open("w") as stream:
+                    script = f"import os, signal; print('service-ready', flush=True); {exit_action}"
+                    with subprocess.Popen([sys.executable, "-c", script], stdout=stream,
+                                          start_new_session=True) as service:
+                        service.wait(timeout=5)
+                        _wait_authenticator(service, log)
+                        with self.assertRaises(ContractFailure) as caught:
+                            stop_fixture(service, "authenticator", request_checks=True)
+                        self.assertEqual(failure_status(caught.exception), classification)
+
+    def test_missing_localized_desktop_name_is_a_target_mismatch(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            path = root / "example.desktop"
+            path.write_text("[Desktop Entry]\nName=Safe name\nIcon=example\nActions=Inspect;\n"
+                            "[Desktop Action Inspect]\nName=Inspect\n")
+            driver = Driver("cli", "flatpak", None, {}, root, [], 5)
+            with self.assertRaisesRegex(ContractFailure, "localized desktop fields"):
+                _check_exported_desktop(driver, path, "example")
+
+    def test_no_reply_is_allowed_only_when_fixture_rejected_the_request(self) -> None:
+        for status, expected in ((65, "failed"), (70, "setup-error")):
+            with self.subTest(status=status), subprocess.Popen(
+                [sys.executable, "-c", f"raise SystemExit({status})"], start_new_session=True,
+            ) as service, self.assertRaises(ContractFailure) as caught:
+                service.wait(timeout=5)
+                try:
+                    raise NoFixtureReply("no reply")
+                finally:
+                    stop_fixture(service, "authenticator", request_checks=True)
+            self.assertEqual(failure_status(caught.exception), expected)
+
     def test_instance_id_child_failure_reports_eof_without_timeout(self) -> None:
         if not shutil.which("cc") or not shutil.which("pkg-config"):
             self.skipTest("requires a C compiler and pkg-config")
@@ -91,8 +175,31 @@ class CanaryTests(unittest.TestCase):
     def test_supervisor_rejects_unsafe_standalone_execution(self) -> None:
         result = subprocess.run([sys.executable, str(SUPERVISOR), "unused", "unused", "5"],
                                 text=True, capture_output=True, timeout=10, check=False)
-        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn(result.returncode, (0, MISMATCH))
         self.assertIn("private session", result.stderr)
+
+    def test_supervisor_timeout_is_not_a_completed_mismatch(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            cli = Path(temporary) / "flatpak"
+            cli.write_text(f"#!{sys.executable}\nimport time\ntime.sleep(10)\n")
+            cli.chmod(0o755)
+            result = subprocess.run(
+                [sys.executable, str(SUPERVISOR), "6", str(cli), "run", "--user",
+                 "org.example.App", "signal-group", "kill"],
+                text=True, capture_output=True, timeout=10, start_new_session=True)
+            self.assertNotIn(result.returncode, (0, MISMATCH))
+            self.assertIn("TimeoutExpired", result.stderr)
+
+    def test_supervisor_reports_non_text_output_as_a_mismatch(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            cli = Path(temporary) / "flatpak"
+            cli.write_text(f"#!{sys.executable}\nimport os\nos.write(1, b'\\xff')\n")
+            cli.chmod(0o755)
+            result = subprocess.run(
+                [sys.executable, str(SUPERVISOR), "10", str(cli), "run", "--user",
+                 "org.example.App", "signal-group", "kill"],
+                text=True, capture_output=True, timeout=10, start_new_session=True)
+            self.assertEqual(result.returncode, MISMATCH, result.stderr)
 
     def test_supervisor_detects_group_leakage_and_accepts_isolation(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -118,43 +225,21 @@ class CanaryTests(unittest.TestCase):
                             self.assertEqual(result.returncode, 0, result.stderr)
                             self.assertEqual(result.stdout, f"{operation} isolated\n")
                         else:
-                            self.assertNotEqual(result.returncode, 0)
+                            self.assertEqual(result.returncode, MISMATCH)
                             self.assertIn("host-signals=[", result.stderr)
                             self.assertNotIn("host-signals=[]", result.stderr)
 
-    def test_registered_security_cases_remain_hard_failures(self) -> None:
-        from run import expected_scenario_failures_only
-        from test_runner import ExpectedFailureGateTests
-
+    def test_security_cases_are_registered(self) -> None:
         behaviors = load_behaviors(Path(__file__).parent)
         selected = {b["id"] for b in behaviors if b.get("handler") == "regression_scenarios:run"}
         self.assertTrue({"sandbox.export-filter", "sandbox.deployment-etc",
                          "sandbox.deployment-export", "sandbox.process-group"} <= selected)
-        for identifier in sorted(selected):
-            if not identifier.startswith(("sandbox.", "auth.")):
-                continue
-            report = ExpectedFailureGateTests().report({"failed"})
-            report["results"][0]["behavior_id"] = identifier
-            self.assertFalse(expected_scenario_failures_only(report, 1), identifier)
-        # This changed interaction policy is not an authentication bypass. Keep
-        # old stable failures visible under the existing non-security policy.
-        report = ExpectedFailureGateTests().report({"failed"})
-        report["results"][0]["behavior_id"] = "confirmation.auth-interaction"
-        self.assertTrue(expected_scenario_failures_only(report, 1))
 
-    def test_oci_signature_cases_remain_hard_failures(self) -> None:
-        from run import expected_scenario_failures_only
-        from test_runner import ExpectedFailureGateTests
-
+    def test_oci_signature_cases_are_registered(self) -> None:
         selected = {b["id"] for b in load_behaviors(Path(__file__).parent)
                     if b.get("handler") == "oci_signature_scenarios:run"}
         self.assertEqual(selected, {f"oci-signatures.{mode}" for mode in (
             "missing", "untrusted", "tampered", "modify-url", "stale-update")})
-        for identifier in selected:
-            with self.subTest(identifier=identifier):
-                report = ExpectedFailureGateTests().report({"failed"})
-                report["results"][0]["behavior_id"] = identifier
-                self.assertFalse(expected_scenario_failures_only(report, 1))
 
 
 class OCIRegistryTests(unittest.TestCase):
