@@ -115,7 +115,7 @@
         "Two apps with missing runtime or related extension, or independent runtime/extension update"
       ],
       "expected": [
-        "Every affected app appears for each condition; complete current and repaired installations have no updates."
+        "Both apps appear when a dependency is missing. When only an installed dependency needs an update, only that ref appears. Complete current and repaired installations have no updates."
       ],
       "references": [
         "common/flatpak-installation.c:flatpak_installation_list_installed_refs_for_update"
@@ -199,7 +199,7 @@
       "requirements": [
         "library.query.updates.missing-dependencies"
       ],
-      "rationale": "Separate absent-runtime, absent-related, shared-runtime-update and shared-extension-update installations require both apps in public update enumeration. Exact prepared state and empty complete/repaired controls prevent vacuous matches."
+      "rationale": "Separate missing-runtime and missing-extension installations require both apps in update enumeration. Separate shared-runtime and shared-extension updates require only the changed dependency. Exact deployment checks and empty complete and repaired controls verify each setup."
     },
     {
       "behavior_id": "lifex.unused-pinned",

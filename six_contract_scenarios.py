@@ -184,24 +184,29 @@ def run(driver: Driver, repository: RepositoryServer, url: str,
                 "skipped app causes have no execution callbacks", rows)
         deployed(path, apps | dependencies, "RUNTIME")
     elif name == "query-missing-dependencies":
+        dependency_updates = {"RUNTIME": platform, "EXTENSION": shared}
         for variant in ("runtime-missing", "related-missing", "RUNTIME", "EXTENSION"):
             path = setup(variant)
+            changed_dependency = dependency_updates.get(variant)
             exercise(path, "install", [one, two], nodeps=variant == "runtime-missing",
-                     unrelated=variant in {"runtime-missing", "related-missing"})
+                     unrelated=changed_dependency is None)
             expected = apps | (set() if variant == "runtime-missing" else {platform})
-            if variant not in {"runtime-missing", "related-missing"}:
+            if changed_dependency is not None:
                 expected |= {extension, shared}
             deployed(path, expected)
-            if variant in {"RUNTIME", "EXTENSION"}:
+            if changed_dependency is not None:
                 driver.check(call(path, "updates") == "", "complete current apps need no update")
                 switch(path, variant)
             updates = {row[1] for line in call(path, "updates").splitlines()
                        if (row := line.split("\t"))[0] == "update"}
-            observe(apps <= updates, f"all affected apps listed for {variant}", sorted(updates))
+            if changed_dependency is None:
+                observe(apps <= updates, f"both apps listed for {variant}", sorted(updates))
+            else:
+                observe(updates == {changed_dependency},
+                        f"only the installed dependency listed for {variant}", sorted(updates))
             # Resolve the missing/updated dependency and require the negative control.
             exercise(path, "update", [one, two])
-            deployed(path, apps | dependencies,
-                     variant if variant in {"RUNTIME", "EXTENSION"} else "A")
+            deployed(path, apps | dependencies, variant if changed_dependency is not None else "A")
             observe(call(path, "updates") == "", f"repaired {variant} has no updates",
                     call(path, "updates"))
     elif name == "tx-rebase-migration":
