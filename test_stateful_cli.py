@@ -112,6 +112,22 @@ class StatefulFailureTests(unittest.TestCase):
             ):
                 machine.cli("install")
 
+    def test_install_reserve_is_fatal_with_space_still_available(self) -> None:
+        with TemporaryDirectory() as root:
+            machine = Remotes(Path(root))
+            self.addCleanup(machine.teardown)
+            space = os.statvfs_result((4096, 4096, 100, 2, 2, 100, 50, 50, 0, 255))
+            for reserve in ("min-free-space-percent '3%'", "min-free-space-size 500MB"):
+                message = f"error: Writing content object: {reserve} would be exceeded"
+                failed = subprocess.CompletedProcess(["flatpak"], 1, "", message)
+                with (
+                    self.subTest(reserve=reserve),
+                    patch("stateful_cli.os.statvfs", return_value=space),
+                    patch("stateful_cli.execute", return_value=failed),
+                    self.assertRaisesRegex(FixtureSetupError, message),
+                ):
+                    machine.cli("install")
+
     def test_campaign_accepts_only_completed_assertion_failures(self) -> None:
         for error, complete in (
             (TargetMismatch(), True),
