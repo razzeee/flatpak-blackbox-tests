@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import ssl
 from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -90,7 +91,7 @@ class Registry:
         return 404, b"not found", "text/plain"
 
     @contextmanager
-    def serving(self) -> Generator[str, None, None]:
+    def serving(self, tls: ssl.SSLContext | None = None) -> Generator[str, None, None]:
         registry = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -111,10 +112,13 @@ class Registry:
                 pass
 
         server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        if tls is not None:
+            server.socket = tls.wrap_socket(server.socket, server_side=True)
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            yield f"oci+http://127.0.0.1:{server.server_port}"
+            scheme = "https" if tls is not None else "http"
+            yield f"oci+{scheme}://127.0.0.1:{server.server_port}"
         finally:
             server.shutdown()
             server.server_close()
