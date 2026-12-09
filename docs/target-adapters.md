@@ -27,8 +27,9 @@ Filesystem-synchronization cases require `strace` and permission to trace the
 target. They compare actual `fsync`/`fdatasync` calls while checking output content
 and repository integrity.
 
-The `update-https-locale` case uses `openssl` and `bwrap` to trust a loopback
-HTTPS repository only for the update process. If the target's default CA
+The `update-https-locale` and `remote-ls-oci-tls-trust` cases use `openssl` and
+`bwrap` to trust a loopback HTTPS repository only for the tested command.
+If the target's default CA
 bundle differs from `/etc/ssl/certs/ca-certificates.crt`, set
 `BLACKBOX_CA_BUNDLE` to its absolute path in the target environment.
 

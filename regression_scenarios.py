@@ -51,15 +51,11 @@ class PreparedRepository:
         return commit
 
 
-def https_locale_update(driver: Driver, repository: RepositoryServer, url: str,
-                       fixture: FixtureManifest, name: str) -> None:
-    from run import DiagnosticFailure, PrerequisiteError, RepositoryServer
+def _localhost_tls(driver: Driver, label: str) -> tuple[ssl.SSLContext, Path]:
+    from run import DiagnosticFailure
 
-    bundle = Path(driver.env.get("BLACKBOX_CA_BUNDLE", "/etc/ssl/certs/ca-certificates.crt"))
-    if not bundle.is_absolute() or not bundle.is_file():
-        raise PrerequisiteError("HTTPS update requires the target's default CA bundle file")
-    cert = driver.root / "localhost.pem"
-    key = driver.root / "localhost.key"
+    cert = driver.root / f"{label}.pem"
+    key = driver.root / f"{label}.key"
     generated = driver.external_call([
         "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
         "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1",
@@ -70,12 +66,67 @@ def https_locale_update(driver: Driver, repository: RepositoryServer, url: str,
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.minimum_version = ssl.TLSVersion.TLSv1_2
     tls.load_cert_chain(cert, key)
+    return tls, cert
+
+
+def _default_ca_namespace(driver: Driver, cert: Path) -> list[str]:
+    from run import PrerequisiteError
+
+    bundle = Path(driver.env.get("BLACKBOX_CA_BUNDLE", "/etc/ssl/certs/ca-certificates.crt"))
+    if not bundle.is_absolute() or not bundle.is_file():
+        raise PrerequisiteError("HTTPS requires the target's default CA bundle file")
     namespace = ["bwrap", "--die-with-parent", "--ro-bind", "/", "/",
                  "--bind", str(driver.root), str(driver.root),
                  "--ro-bind", str(cert), str(bundle.resolve()), "--"]
     probe = driver.external_call([*namespace, "true"], "setup")
     if probe.returncode:
         raise PrerequisiteError(f"cannot mount the private CA bundle: {probe.stderr}")
+    return namespace
+
+
+def oci_tls_trust(driver: Driver, repository: RepositoryServer, url: str,
+                  fixture: FixtureManifest, name: str) -> None:
+    from urllib.parse import urlsplit
+
+    from oci_registry import Image, Registry
+    from run import PrerequisiteError
+
+    layouts = fixture.get("build_options", {}).get("oci_updates")
+    if layouts is None:
+        raise PrerequisiteError("reprepare build options with independent OCI registry revisions")
+    root = Path(fixture["directory"])
+    custom = Registry({"application": Image.load(root / layouts["app_A"])})
+    default = Registry({"platform": Image.load(root / layouts["runtime"])})
+    custom_tls, custom_ca = _localhost_tls(driver, "custom")
+    default_tls, default_ca = _localhost_tls(driver, "default")
+    namespace = _default_ca_namespace(driver, default_ca)
+    with custom.serving(custom_tls) as first, default.serving(default_tls) as second:
+        config = Path(driver.env["XDG_CONFIG_HOME"]) / "containers/certs.d" / urlsplit(first).netloc
+        config.mkdir(parents=True)
+        shutil.copyfile(custom_ca, config / "ca.crt")
+        for remote, priority, endpoint in (("custom", 2, first), ("default", 1, second)):
+            driver.setup_cli_success("remote-add", "--user", "--no-gpg-verify",
+                                     f"--prio={priority}", remote, url)
+            driver.setup_cli_success("remote-modify", "--user", f"--url={endpoint}", remote)
+
+        custom.requests.clear()
+        default.requests.clear()
+        command = [driver.cli, "remote-ls", "--user", "--columns=ref"]
+        result = driver.external_call([*namespace, *command], "cli")
+        driver.evidence[-1]["cli_argv"] = command
+        suffix = f"{fixture['arch']}/{fixture['branch']}"
+        expected = {f"app/{fixture['app']}/{suffix}", f"runtime/{fixture['runtime']}/{suffix}"}
+        driver.check(result.returncode == 0 and set(result.stdout.splitlines()) == expected,
+                     f"expected both HTTPS registry refs, got {result.stdout!r}: {result.stderr}")
+        driver.check(bool(custom.requests and default.requests), "both registries served requests")
+
+
+def https_locale_update(driver: Driver, repository: RepositoryServer, url: str,
+                        fixture: FixtureManifest, name: str) -> None:
+    from run import RepositoryServer
+
+    tls, cert = _localhost_tls(driver, "localhost")
+    namespace = _default_ca_namespace(driver, cert)
 
     repo = PreparedRepository(driver, fixture)
     locale = fixture["app"] + ".Locale"
