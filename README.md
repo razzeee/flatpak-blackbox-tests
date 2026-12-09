@@ -85,8 +85,8 @@ retains the chosen entry point, and imported refs retain their bundled commits.
 Together the models exercise 23 of the 45 top-level commands listed by Flatpak
 1.18.4, excluding fixture preparation.
 
-The upstream track of the `Reference compatibility` workflow runs all models
-against its build of Flatpak `main` on pull requests, pushes to `main`, daily,
+The upstream track of the `Update coverage website and test reference compatibility`
+workflow runs all models against its build of Flatpak `main` on pull requests, pushes to `main`, daily,
 and on manual dispatch without a pinned baseline. Each run draws
 fresh sequences. On a generated failure, Hypothesis prints the shrunk sequence.
 To replay it, check out the failing revision, extract the `stateful-examples`

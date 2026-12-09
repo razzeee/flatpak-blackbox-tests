@@ -1,4 +1,4 @@
-name: Reference compatibility
+name: Update coverage website and test reference compatibility
 
 on:
   push:
