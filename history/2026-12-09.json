@@ -1,0 +1,386 @@
+[
+  {
+    "schema": 1,
+    "track": "pinned",
+    "timestamp": "2026-12-09T09:57:46.000Z",
+    "complete": false,
+    "verification": "not-run",
+    "suite_commit": "81eb560f3006da877544669497bc4b04aff6020a",
+    "target_commit": "10b5972dfeff08f516ca571c8438c2e284cd60ce",
+    "baseline": {
+      "version": "1.19.2",
+      "commit": "10b5972dfeff08f516ca571c8438c2e284cd60ce",
+      "ref": "refs/tags/1.19.2"
+    },
+    "run_url": "https://github.com/razzeee/flatpak-blackbox-tests/actions/runs/48276032948",
+    "workflow": {
+      "event": "push",
+      "created_at": "2026-12-09T09:57:03Z"
+    },
+    "fingerprint": "a6203a08ac54ccf5a11537095ba641367c1ea04b54b36e046f954517a68eea74",
+    "metrics": {
+      "cli": {
+        "total": 136,
+        "implemented": 136,
+        "implemented_percent": 100,
+        "passed": null,
+        "passed_percent": null
+      },
+      "library": {
+        "total": 165,
+        "implemented": 165,
+        "implemented_percent": 100,
+        "passed": null,
+        "passed_percent": null
+      },
+      "cli-command": {
+        "total": 44,
+        "implemented": 44,
+        "implemented_percent": 100,
+        "passed": null,
+        "passed_percent": null
+      },
+      "cli-option": {
+        "total": 626,
+        "implemented": 586,
+        "implemented_percent": 93.61,
+        "passed": null,
+        "passed_percent": null
+      },
+      "library-function": {
+        "total": 225,
+        "implemented": 225,
+        "implemented_percent": 100,
+        "passed": null,
+        "passed_percent": null
+      },
+      "library-signal": {
+        "total": 14,
+        "implemented": 14,
+        "implemented_percent": 100,
+        "passed": null,
+        "passed_percent": null
+      }
+    }
+  },
+  {
+    "schema": 1,
+    "track": "pinned",
+    "timestamp": "2026-12-09T09:57:47.000Z",
+    "complete": false,
+    "verification": "not-run",
+    "suite_commit": "81eb560f3006da877544669497bc4b04aff6020a",
+    "target_commit": "346b41f2e91bff14de940704302625c517d856b2",
+    "baseline": {
+      "version": "1.18.3",
+      "commit": "346b41f2e91bff14de940704302625c517d856b2",
+      "ref": "refs/tags/1.18.3"
+    },
+    "run_url": "https://github.com/razzeee/flatpak-blackbox-tests/actions/runs/48276032948",
+    "workflow": {
+      "event": "push",
+      "created_at": "2026-12-09T09:57:03Z"
+    },
+    "fingerprint": "a6203a08ac54ccf5a11537095ba641367c1ea04b54b36e046f954517a68eea74",
+    "metrics": {
+      "cli": {
+        "total": 136,
+        "implemented": 136,
+        "implemented_percent": 100,
+        "passed": null,
+        "passed_percent": null
+      },
+      "library": {
+        "total": 165,
+        "implemented": 165,
+        "implemented_percent": 100,
+        "passed": null,
+        "passed_percent": null
+      },
+      "cli-command": {
+        "total": 44,
+        "implemented": 44,
+        "implemented_percent": 100,
+        "passed": null,
+        "passed_percent": null
+      },
+      "cli-option": {
+        "total": 626,
+        "implemented": 586,
+        "implemented_percent": 93.61,
+        "passed": null,
+        "passed_percent": null
+      },
+      "library-function": {
+        "total": 225,
+        "implemented": 225,
+        "implemented_percent": 100,
+        "passed": null,
+        "passed_percent": null
+      },
+      "library-signal": {
+        "total": 14,
+        "implemented": 14,
+        "implemented_percent": 100,
+        "passed": null,
+        "passed_percent": null
+      }
+    }
+  },
+  {
+    "schema": 1,
+    "track": "pinned",
+    "timestamp": "2026-12-09T09:57:47.000Z",
+    "complete": false,
+    "verification": "not-run",
+    "suite_commit": "81eb560f3006da877544669497bc4b04aff6020a",
+    "target_commit": "75bdf1449b905ce117cd6fc1e4a3e8577f04e827",
+    "baseline": {
+      "version": "1.19.1",
+      "commit": "75bdf1449b905ce117cd6fc1e4a3e8577f04e827",
+      "ref": "refs/tags/1.19.1"
+    },
+    "run_url": "https://github.com/razzeee/flatpak-blackbox-tests/actions/runs/48276032948",
+    "workflow": {
+      "event": "push",
+      "created_at": "2026-12-09T09:57:03Z"
+    },
+    "fingerprint": "a6203a08ac54ccf5a11537095ba641367c1ea04b54b36e046f954517a68eea74",
+    "metrics": {
+      "cli": {
+        "total": 136,
+        "implemented": 136,
+        "implemented_percent": 100,
+        "passed": null,
+        "passed_percent": null
+      },
+      "library": {
+        "total": 165,
+        "implemented": 165,
+        "implemented_percent": 100,
+        "passed": null,
+        "passed_percent": null
+      },
+      "cli-command": {
+        "total": 44,
+        "implemented": 44,
+        "implemented_percent": 100,
+        "passed": null,
+        "passed_percent": null
+      },
+      "cli-option": {
+        "total": 626,
+        "implemented": 586,
+        "implemented_percent": 93.61,
+        "passed": null,
+        "passed_percent": null
+      },
+      "library-function": {
+        "total": 225,
+        "implemented": 225,
+        "implemented_percent": 100,
+        "passed": null,
+        "passed_percent": null
+      },
+      "library-signal": {
+        "total": 14,
+        "implemented": 14,
+        "implemented_percent": 100,
+        "passed": null,
+        "passed_percent": null
+      }
+    }
+  },
+  {
+    "schema": 1,
+    "track": "pinned",
+    "timestamp": "2026-12-09T09:57:45.000Z",
+    "complete": false,
+    "verification": "not-run",
+    "suite_commit": "81eb560f3006da877544669497bc4b04aff6020a",
+    "target_commit": "7a986ba376d9e2fd8857b0afcdf5d171ef733b1f",
+    "baseline": {
+      "version": "1.18.6",
+      "commit": "7a986ba376d9e2fd8857b0afcdf5d171ef733b1f",
+      "ref": "refs/tags/1.18.6"
+    },
+    "run_url": "https://github.com/razzeee/flatpak-blackbox-tests/actions/runs/48276032948",
+    "workflow": {
+      "event": "push",
+      "created_at": "2026-12-09T09:57:03Z"
+    },
+    "fingerprint": "a6203a08ac54ccf5a11537095ba641367c1ea04b54b36e046f954517a68eea74",
+    "metrics": {
+      "cli": {
+        "total": 136,
+        "implemented": 136,
+        "implemented_percent": 100,
+        "passed": null,
+        "passed_percent": null
+      },
+      "library": {
+        "total": 165,
+        "implemented": 165,
+        "implemented_percent": 100,
+        "passed": null,
+        "passed_percent": null
+      },
+      "cli-command": {
+        "total": 44,
+        "implemented": 44,
+        "implemented_percent": 100,
+        "passed": null,
+        "passed_percent": null
+      },
+      "cli-option": {
+        "total": 626,
+        "implemented": 586,
+        "implemented_percent": 93.61,
+        "passed": null,
+        "passed_percent": null
+      },
+      "library-function": {
+        "total": 225,
+        "implemented": 225,
+        "implemented_percent": 100,
+        "passed": null,
+        "passed_percent": null
+      },
+      "library-signal": {
+        "total": 14,
+        "implemented": 14,
+        "implemented_percent": 100,
+        "passed": null,
+        "passed_percent": null
+      }
+    }
+  },
+  {
+    "schema": 1,
+    "track": "pinned",
+    "timestamp": "2026-12-09T09:57:45.000Z",
+    "complete": false,
+    "verification": "not-run",
+    "suite_commit": "81eb560f3006da877544669497bc4b04aff6020a",
+    "target_commit": "a02d0ba48abe9aacc377de15699e5d8c024b5669",
+    "baseline": {
+      "version": "1.18.4",
+      "commit": "a02d0ba48abe9aacc377de15699e5d8c024b5669",
+      "ref": "refs/tags/1.18.4"
+    },
+    "run_url": "https://github.com/razzeee/flatpak-blackbox-tests/actions/runs/48276032948",
+    "workflow": {
+      "event": "push",
+      "created_at": "2026-12-09T09:57:03Z"
+    },
+    "fingerprint": "a6203a08ac54ccf5a11537095ba641367c1ea04b54b36e046f954517a68eea74",
+    "metrics": {
+      "cli": {
+        "total": 136,
+        "implemented": 136,
+        "implemented_percent": 100,
+        "passed": null,
+        "passed_percent": null
+      },
+      "library": {
+        "total": 165,
+        "implemented": 165,
+        "implemented_percent": 100,
+        "passed": null,
+        "passed_percent": null
+      },
+      "cli-command": {
+        "total": 44,
+        "implemented": 44,
+        "implemented_percent": 100,
+        "passed": null,
+        "passed_percent": null
+      },
+      "cli-option": {
+        "total": 626,
+        "implemented": 586,
+        "implemented_percent": 93.61,
+        "passed": null,
+        "passed_percent": null
+      },
+      "library-function": {
+        "total": 225,
+        "implemented": 225,
+        "implemented_percent": 100,
+        "passed": null,
+        "passed_percent": null
+      },
+      "library-signal": {
+        "total": 14,
+        "implemented": 14,
+        "implemented_percent": 100,
+        "passed": null,
+        "passed_percent": null
+      }
+    }
+  },
+  {
+    "schema": 1,
+    "track": "pinned",
+    "timestamp": "2026-12-09T09:57:47.000Z",
+    "complete": false,
+    "verification": "not-run",
+    "suite_commit": "81eb560f3006da877544669497bc4b04aff6020a",
+    "target_commit": "d4eeb53e07f6d2e4b1ca03f76feb3402b9e43d60",
+    "baseline": {
+      "version": "1.19.4",
+      "commit": "d4eeb53e07f6d2e4b1ca03f76feb3402b9e43d60",
+      "ref": "refs/tags/1.19.4"
+    },
+    "run_url": "https://github.com/razzeee/flatpak-blackbox-tests/actions/runs/48276032948",
+    "workflow": {
+      "event": "push",
+      "created_at": "2026-12-09T09:57:03Z"
+    },
+    "fingerprint": "a6203a08ac54ccf5a11537095ba641367c1ea04b54b36e046f954517a68eea74",
+    "metrics": {
+      "cli": {
+        "total": 136,
+        "implemented": 136,
+        "implemented_percent": 100,
+        "passed": null,
+        "passed_percent": null
+      },
+      "library": {
+        "total": 165,
+        "implemented": 165,
+        "implemented_percent": 100,
+        "passed": null,
+        "passed_percent": null
+      },
+      "cli-command": {
+        "total": 44,
+        "implemented": 44,
+        "implemented_percent": 100,
+        "passed": null,
+        "passed_percent": null
+      },
+      "cli-option": {
+        "total": 626,
+        "implemented": 586,
+        "implemented_percent": 93.61,
+        "passed": null,
+        "passed_percent": null
+      },
+      "library-function": {
+        "total": 225,
+        "implemented": 225,
+        "implemented_percent": 100,
+        "passed": null,
+        "passed_percent": null
+      },
+      "library-signal": {
+        "total": 14,
+        "implemented": 14,
+        "implemented_percent": 100,
+        "passed": null,
+        "passed_percent": null
+      }
+    }
+  }
+]
