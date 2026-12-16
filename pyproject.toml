@@ -9,8 +9,8 @@ dependencies = []
 dev = [
   "hypothesis==6.168.5",
   "mypy==2.4.1",
-  "ruff==0.17.6",
-  "ty==1.2.0",
+  "ruff==0.17.7",
+  "ty==1.4.0",
 ]
 
 [tool.uv]
